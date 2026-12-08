@@ -1,0 +1,33 @@
+# dependencies
+node_modules/
+
+# Next.js / build output
+.next/
+out/
+build/
+dist/
+coverage/
+
+# secrets and local config — NEVER commit
+.env
+.env.*
+!.env.example
+*.pem
+*-service-account*.json
+gcp-key*.json
+
+# local file uploads (dev) and test uploads
+uploads/
+uploads-test/
+
+# logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+uploads-sandbox/

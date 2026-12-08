@@ -1,0 +1,464 @@
+'use client';
+
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { useMemo, useRef, useState } from 'react';
+import { Dialog } from '@/components/Dialog';
+import { Icon } from '@/components/Icon';
+import { StatusPill, UrgentPill } from '@/components/StatusPill';
+import { useToast } from '@/components/Toast';
+import { TDS_SECTIONS, type BillStatus } from '@/domain/types';
+import { apiFetch, downloadPost } from '@/lib/client';
+import { formatDate, formatShortDate } from '@/lib/dates';
+import { formatINR } from '@/lib/money';
+import type { Option } from '@/lib/viewTypes';
+
+export interface RunRowJson {
+  id: string;
+  number: string;
+  status: BillStatus;
+  urgent: boolean;
+  vendorId: string | null;
+  vendorName: string;
+  centre: string;
+  dueDate: string | null;
+  overdue: boolean;
+  category: string;
+  categoryChangedBy: string;
+  base: number;
+  gst: number;
+  total: number;
+  tdsSection: string;
+  tdsRate: number;
+  tdsAmount: number;
+  net: number;
+  utr: string;
+  runDate: string | null;
+  notReady: string | null;
+}
+
+export interface RunView {
+  runDates: { date: string; count: number }[];
+  selected: string | null;
+  inRun: RunRowJson[];
+  notInRun: RunRowJson[];
+  summary: { bills: number; base: number; gst: number; tds: number; net: number };
+}
+
+const isoDay = (s: string | null) => (s ? s.slice(0, 10) : '');
+const todayLocal = () => new Date(Date.now() + 5.5 * 3_600_000).toISOString().slice(0, 10);
+
+export function PaymentRun({
+  view,
+  focusBill,
+  notReadyText,
+  categories,
+  isAdmin,
+}: {
+  view: RunView;
+  focusBill: string | null;
+  notReadyText: Record<string, string>;
+  categories: Option[];
+  isAdmin: boolean;
+}) {
+  const router = useRouter();
+  const toast = useToast();
+  const runDay = isoDay(view.selected);
+  const [picked, setPicked] = useState<Set<string>>(() => new Set(view.inRun.filter((r) => r.status === 'awaiting_finance').map((r) => r.id)));
+  const [utrs, setUtrs] = useState<Record<string, string>>(() => Object.fromEntries(view.inRun.map((r) => [r.id, r.utr])));
+  const [paidOn, setPaidOn] = useState(todayLocal());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [unmatched, setUnmatched] = useState<string[]>([]);
+  const [confirmPaid, setConfirmPaid] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const scheduled = view.inRun.filter((r) => r.status === 'scheduled');
+  const readyToMark = scheduled.filter((r) => (utrs[r.id] ?? '').trim().length >= 4);
+  const pickedRows = view.inRun.filter((r) => picked.has(r.id));
+  const pickedNet = pickedRows.reduce((t, r) => t + r.net, 0);
+
+  const run = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    setError('');
+    try {
+      await fn();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const savePayment = (billId: string, json: Record<string, unknown>, done?: string) =>
+    run(async () => {
+      await apiFetch(`/api/bills/${billId}/payment`, { json });
+      if (done) toast({ text: done });
+      router.refresh();
+    });
+
+  const bankFile = () =>
+    run(async () => {
+      await downloadPost('/api/payments/bank-file', { runDate: runDay, billIds: [...picked] }, `kido-payments-${runDay}.csv`);
+      toast({ text: `Bank file downloaded for ${picked.size} ${picked.size === 1 ? 'bill' : 'bills'}. Upload it to the bank.` });
+      setPicked(new Set());
+      router.refresh();
+    });
+
+  const confirmation = (file: File) =>
+    run(async () => {
+      const form = new FormData();
+      form.append('file', file);
+      const res = await apiFetch<{ matches: { billId: string; utr: string }[]; unmatched: string[] }>('/api/payments/confirmation', { body: form });
+      setUtrs((u) => ({ ...u, ...Object.fromEntries(res.matches.map((m) => [m.billId, m.utr])) }));
+      setUnmatched(res.unmatched);
+      toast({ text: `Matched ${res.matches.length} UTRs. Check them, then mark the bills paid.` });
+    });
+
+  const markPaid = () =>
+    run(async () => {
+      await apiFetch('/api/payments/paid', { json: { paidOn, bills: readyToMark.map((r) => ({ billId: r.id, utr: utrs[r.id].trim() })) } });
+      toast({ text: `${readyToMark.length} ${readyToMark.length === 1 ? 'bill' : 'bills'} marked paid. Requesters have been told.` });
+      setConfirmPaid(false);
+      router.refresh();
+    });
+
+  const allPickable = view.inRun.filter((r) => r.status === 'awaiting_finance');
+  const allPicked = allPickable.length > 0 && allPickable.every((r) => picked.has(r.id));
+  const sortedNotIn = useMemo(() => [...view.notInRun].sort((a, b) => Number(Boolean(a.notReady)) - Number(Boolean(b.notReady))), [view.notInRun]);
+
+  return (
+    <>
+      <div className="page-head">
+        <div>
+          <h1 className="page-title">Payment Run</h1>
+          <p className="page-sub">Approved bills grouped by payment date. Download the bank file, then record the UTRs once the bank pays.</p>
+        </div>
+        {isAdmin && (
+          <Link href="/admin/payment-runs" className="btn btn-secondary">
+            Run schedule
+          </Link>
+        )}
+      </div>
+
+      {view.runDates.length > 0 ? (
+        <nav className="tabs" aria-label="Payment dates">
+          {view.runDates.map((d) => (
+            <Link key={d.date} href={`/payments?date=${isoDay(d.date)}`} className="tab" aria-current={isoDay(d.date) === runDay ? 'page' : undefined} aria-selected={isoDay(d.date) === runDay}>
+              {formatShortDate(d.date)} <span className="badge">{d.count}</span>
+            </Link>
+          ))}
+        </nav>
+      ) : (
+        <div className="notice notice-info">
+          <Icon name="info" size={18} /> No payment dates are set up. An admin sets the schedule under Admin → Payment runs.
+        </div>
+      )}
+
+      {error && (
+        <div className="notice notice-warn" role="alert">
+          <Icon name="alert" size={18} /> {error}
+        </div>
+      )}
+
+      <section className="tiles" aria-label={`Run on ${formatDate(view.selected)}`}>
+        <div className="tile" style={{ cursor: 'default' }}>
+          <span className="small muted">Bills in this run</span>
+          <strong>{view.summary.bills}</strong>
+        </div>
+        <div className="tile" style={{ cursor: 'default' }}>
+          <span className="small muted">Base</span>
+          <strong>{formatINR(view.summary.base)}</strong>
+        </div>
+        <div className="tile" style={{ cursor: 'default' }}>
+          <span className="small muted">GST</span>
+          <strong>{formatINR(view.summary.gst)}</strong>
+        </div>
+        <div className="tile" style={{ cursor: 'default' }}>
+          <span className="small muted">TDS to deduct</span>
+          <strong>{formatINR(view.summary.tds)}</strong>
+        </div>
+        <div className="tile" style={{ cursor: 'default' }}>
+          <span className="small muted">Net to pay</span>
+          <strong>{formatINR(view.summary.net)}</strong>
+        </div>
+      </section>
+
+      <section className="card" aria-labelledby="run-h">
+        <div className="row-between">
+          <h2 id="run-h" className="card-title" style={{ margin: 0 }}>
+            Run on {formatDate(view.selected)}
+          </h2>
+          <div className="row">
+            <button type="button" className="btn btn-primary" disabled={busy || picked.size === 0} onClick={bankFile}>
+              <Icon name="download" size={18} /> Download bank file {picked.size > 0 && `(${picked.size} · ${formatINR(pickedNet)})`}
+            </button>
+            <button type="button" className="btn btn-secondary" disabled={busy || scheduled.length === 0} onClick={() => fileRef.current?.click()}>
+              <Icon name="upload" size={18} /> Upload bank confirmation
+            </button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept=".csv,text/csv"
+              hidden
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void confirmation(f);
+                e.target.value = '';
+              }}
+            />
+          </div>
+        </div>
+
+        {view.inRun.length === 0 ? (
+          <p className="muted">No bills are set for this date yet.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table table-cards">
+              <thead>
+                <tr>
+                  <th scope="col">
+                    <input
+                      type="checkbox"
+                      aria-label="Pick every bill not yet in a bank file"
+                      checked={allPicked}
+                      disabled={allPickable.length === 0}
+                      onChange={() => setPicked(allPicked ? new Set() : new Set(allPickable.map((r) => r.id)))}
+                    />
+                  </th>
+                  <th scope="col">Bill</th>
+                  <th scope="col">Vendor</th>
+                  <th scope="col">Due</th>
+                  <th scope="col">Category</th>
+                  <th scope="col" className="num">
+                    Total
+                  </th>
+                  <th scope="col">TDS</th>
+                  <th scope="col" className="num">
+                    Net
+                  </th>
+                  <th scope="col">Status / UTR</th>
+                </tr>
+              </thead>
+              <tbody>
+                {view.inRun.map((r) => (
+                  <tr key={r.id} className={r.id === focusBill ? 'row-action' : undefined}>
+                    <td data-label="Pick">
+                      {r.status === 'awaiting_finance' ? (
+                        <input
+                          type="checkbox"
+                          aria-label={`Put ${r.number} in the bank file`}
+                          checked={picked.has(r.id)}
+                          onChange={() => {
+                            const n = new Set(picked);
+                            if (n.has(r.id)) n.delete(r.id);
+                            else n.add(r.id);
+                            setPicked(n);
+                          }}
+                        />
+                      ) : (
+                        <span className="small muted">In file</span>
+                      )}
+                    </td>
+                    <td data-label="Bill">
+                      <Link href={`/bills/${r.id}`} className="strong">
+                        {r.number}
+                      </Link>{' '}
+                      {r.urgent && <UrgentPill />}
+                      <div className="small muted">{r.centre}</div>
+                    </td>
+                    <td data-label="Vendor">{r.vendorName}</td>
+                    <td data-label="Due" style={r.overdue ? { color: 'var(--warn-text)', fontWeight: 700 } : undefined}>
+                      {formatDate(r.dueDate)}
+                      {r.overdue && <div className="small">Overdue</div>}
+                    </td>
+                    <td data-label="Category">
+                      <select
+                        className="select"
+                        aria-label={`Cost category for ${r.number}`}
+                        defaultValue={categories.find((c) => c.label === r.category)?.id ?? ''}
+                        disabled={busy || r.status !== 'awaiting_finance'}
+                        onChange={(e) => e.target.value && savePayment(r.id, { categoryId: e.target.value }, `Category changed on ${r.number}`)}
+                        style={{ minWidth: 150 }}
+                      >
+                        {!r.category && <option value="">Pick…</option>}
+                        {categories.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </select>
+                      {r.categoryChangedBy && <div className="small edited-note">Edited by {r.categoryChangedBy}</div>}
+                    </td>
+                    <td className="num" data-label="Total">
+                      {formatINR(r.total)}
+                    </td>
+                    <td data-label="TDS">
+                      <TdsCell row={r} disabled={busy || r.status !== 'awaiting_finance'} onSave={(json) => savePayment(r.id, json, `TDS updated on ${r.number}`)} />
+                    </td>
+                    <td className="num strong" data-label="Net">
+                      {formatINR(r.net)}
+                    </td>
+                    <td data-label="Status / UTR">
+                      {r.status === 'scheduled' ? (
+                        <input className="input" aria-label={`UTR for ${r.number}`} placeholder="UTR" value={utrs[r.id] ?? ''} onChange={(e) => setUtrs({ ...utrs, [r.id]: e.target.value })} style={{ minWidth: 140 }} />
+                      ) : (
+                        <StatusPill status={r.status} />
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {unmatched.length > 0 && (
+          <div className="notice notice-warn">
+            <Icon name="alert" size={18} /> These rows in the bank file didn’t match a bill: {unmatched.join(', ')}
+          </div>
+        )}
+
+        {scheduled.length > 0 && (
+          <div className="row-between">
+            <span className="small muted">
+              {readyToMark.length} of {scheduled.length} bills in the bank file have a UTR.
+            </span>
+            <div className="row">
+              <label className="small" htmlFor="paid-on">
+                Paid on
+              </label>
+              <input id="paid-on" type="date" className="input" value={paidOn} onChange={(e) => setPaidOn(e.target.value)} style={{ width: 170 }} />
+              <button type="button" className="btn btn-primary" disabled={busy || readyToMark.length === 0} onClick={() => setConfirmPaid(true)}>
+                <Icon name="check" size={18} /> Mark {readyToMark.length || ''} paid
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+
+      <section className="card" aria-labelledby="notin-h">
+        <h2 id="notin-h" className="card-title">
+          Not In This Run
+        </h2>
+        {sortedNotIn.length === 0 ? (
+          <p className="muted" style={{ margin: 0 }}>
+            Every approved bill is in this run.
+          </p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table table-cards">
+              <thead>
+                <tr>
+                  <th scope="col">Bill</th>
+                  <th scope="col">Vendor</th>
+                  <th scope="col">Due</th>
+                  <th scope="col" className="num">
+                    Net
+                  </th>
+                  <th scope="col">Why not</th>
+                  <th scope="col">
+                    <span className="sr-only">Action</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {sortedNotIn.map((r) => (
+                  <tr key={r.id} className={r.id === focusBill ? 'row-action' : undefined}>
+                    <td data-label="Bill">
+                      <Link href={`/bills/${r.id}`} className="strong">
+                        {r.number}
+                      </Link>{' '}
+                      {r.urgent && <UrgentPill />}
+                    </td>
+                    <td data-label="Vendor">
+                      {r.vendorId && r.notReady ? <Link href={`/admin/vendors/${r.vendorId}`}>{r.vendorName}</Link> : r.vendorName}
+                    </td>
+                    <td data-label="Due">{formatDate(r.dueDate)}</td>
+                    <td className="num" data-label="Net">
+                      {formatINR(r.net)}
+                    </td>
+                    <td data-label="Why not">
+                      {r.notReady ? (
+                        <span className="pill pill-warn">{notReadyText[r.notReady] ?? r.notReady}</span>
+                      ) : r.runDate ? (
+                        `In the ${formatDate(r.runDate)} run`
+                      ) : (
+                        'No payment date'
+                      )}
+                    </td>
+                    <td data-label="Action">
+                      {!r.notReady && runDay && r.status === 'awaiting_finance' && (
+                        <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => savePayment(r.id, { runDate: runDay }, `${r.number} added to this run`)}>
+                          Add to this run
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {confirmPaid && (
+        <Dialog
+          title="Mark These Bills Paid?"
+          onClose={() => setConfirmPaid(false)}
+          footer={
+            <>
+              <button type="button" className="btn btn-secondary" onClick={() => setConfirmPaid(false)}>
+                Cancel
+              </button>
+              <button type="button" className="btn btn-primary" disabled={busy} onClick={markPaid}>
+                Mark paid
+              </button>
+            </>
+          }
+        >
+          <p style={{ margin: 0 }}>
+            {readyToMark.length} {readyToMark.length === 1 ? 'bill' : 'bills'}, paid on {formatDate(paidOn)}, total {formatINR(readyToMark.reduce((t, r) => t + r.net, 0))}. Each requester gets an email.
+          </p>
+          <ul className="small" style={{ margin: 0 }}>
+            {readyToMark.map((r) => (
+              <li key={r.id}>
+                {r.number} · {r.vendorName} · UTR {utrs[r.id]}
+              </li>
+            ))}
+          </ul>
+        </Dialog>
+      )}
+    </>
+  );
+}
+
+function TdsCell({ row, disabled, onSave }: { row: RunRowJson; disabled: boolean; onSave: (json: { tdsSection: string; tdsRate: number }) => void }) {
+  const [rate, setRate] = useState(String(row.tdsRate));
+  return (
+    <div className="stack" style={{ gap: 4, minWidth: 130 }}>
+      <div className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
+        <select className="select" aria-label={`TDS section for ${row.number}`} defaultValue={row.tdsSection} disabled={disabled} onChange={(e) => onSave({ tdsSection: e.target.value, tdsRate: e.target.value === 'none' ? 0 : Number(rate) || 0 })} style={{ width: 90 }}>
+          {TDS_SECTIONS.map((s) => (
+            <option key={s} value={s}>
+              {s === 'none' ? 'None' : s}
+            </option>
+          ))}
+        </select>
+        {row.tdsSection !== 'none' && (
+          <input
+            className="input"
+            aria-label={`TDS rate for ${row.number}, percent`}
+            inputMode="decimal"
+            value={rate}
+            disabled={disabled}
+            onChange={(e) => setRate(e.target.value)}
+            onBlur={() => Number(rate) !== row.tdsRate && Number.isFinite(Number(rate)) && onSave({ tdsSection: row.tdsSection, tdsRate: Number(rate) })}
+            style={{ width: 64 }}
+          />
+        )}
+      </div>
+      <span className="small muted">−{formatINR(row.tdsAmount)}</span>
+    </div>
+  );
+}

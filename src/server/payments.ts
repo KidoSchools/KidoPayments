@@ -1,0 +1,258 @@
+import Papa from 'papaparse';
+import { z } from 'zod';
+import { gstOf, netPayable, tdsAmount, type Amounts } from '@/domain/billMath';
+import { upcomingRunDates } from '@/domain/paymentRuns';
+import { TDS_SECTIONS } from '@/domain/types';
+import { isSameDay, startOfDay, toISODate, todayIST } from '@/lib/dates';
+import { badRequest, conflict, forbidden, notFound } from '@/lib/errors';
+import { toRupees } from '@/lib/money';
+import { isValidId, toId } from '@/models/common';
+import { Bill } from '@/models/Bill';
+import { CostCategory, CostCentre } from '@/models/Masters';
+import { User } from '@/models/User';
+import { Vendor } from '@/models/Vendor';
+import { audit } from './audit';
+import type { Actor } from './context';
+import { notifyBill } from './notify';
+import { getSettings } from './settings';
+
+function assertFinance(actor: Actor) {
+  if (!actor.roles.includes('finance')) throw forbidden();
+}
+
+const amountsOf = (a: Partial<Record<keyof Amounts, number | null>> | null | undefined): Amounts => ({
+  base: a?.base ?? 0,
+  cgst: a?.cgst ?? 0,
+  sgst: a?.sgst ?? 0,
+  igst: a?.igst ?? 0,
+  total: a?.total ?? 0,
+});
+
+export type NotReadyReason = 'vendor_not_verified' | 'bank_missing' | 'vendor_blocked';
+export const NOT_READY_TEXT: Record<NotReadyReason, string> = {
+  vendor_not_verified: 'Vendor not verified',
+  bank_missing: 'Bank details missing',
+  vendor_blocked: 'Vendor blocked',
+};
+
+export interface RunRow {
+  id: string;
+  number: string;
+  status: string;
+  urgent: boolean;
+  vendorId: string | null;
+  vendorName: string;
+  centre: string;
+  dueDate: Date | null;
+  overdue: boolean;
+  category: string;
+  categoryChangedBy: string;
+  base: number;
+  gst: number;
+  total: number;
+  tdsSection: string;
+  tdsRate: number;
+  tdsAmount: number;
+  net: number;
+  utr: string;
+  runDate: Date | null;
+  notReady: NotReadyReason | null;
+}
+
+/** Bills approved for payment, grouped by run date, for the Finance payment run page. */
+export async function paymentRunOverview(actor: Actor, runDateInput?: string | Date | null) {
+  assertFinance(actor);
+  const settings = await getSettings();
+  const today = todayIST();
+  const bills = await Bill.find({ status: { $in: ['awaiting_finance', 'scheduled'] } })
+    .select('number status urgent vendorId vendorName split amounts categoryId categoryChangedByName dueDate payment')
+    .sort({ urgent: -1, dueDate: 1 })
+    .lean();
+
+  const vendorIds = [...new Set(bills.map((b) => String(b.vendorId)).filter((v) => v !== 'undefined'))];
+  const vendors = new Map((await Vendor.find({ _id: { $in: vendorIds } }).select('legalName status bank').lean()).map((v) => [String(v._id), v]));
+  const centreIds = bills.flatMap((b) => (b.split?.rows ?? []).map((r: { costCentreId: unknown }) => r.costCentreId));
+  const centres = new Map((await CostCentre.find({ _id: { $in: centreIds } }).select('code name').lean()).map((c) => [String(c._id), c.name]));
+  const cats = new Map((await CostCategory.find({ _id: { $in: bills.map((b) => b.categoryId).filter(Boolean) } }).select('name').lean()).map((c) => [String(c._id), c.name]));
+
+  const rows: RunRow[] = bills.map((b) => {
+    const v = b.vendorId ? vendors.get(String(b.vendorId)) : undefined;
+    const a = amountsOf(b.amounts);
+    const notReady: NotReadyReason | null = !v || v.status === 'to_verify' ? 'vendor_not_verified' : v.status === 'blocked' ? 'vendor_blocked' : !v.bank?.account || !v.bank?.ifsc ? 'bank_missing' : null;
+    const centreRows = b.split?.rows ?? [];
+    return {
+      id: String(b._id),
+      number: b.number,
+      status: b.status as string,
+      urgent: Boolean(b.urgent),
+      vendorId: b.vendorId ? String(b.vendorId) : null,
+      vendorName: v?.legalName ?? b.vendorName ?? '',
+      centre: centreRows.length > 1 ? `${centreRows.length} centres` : (centres.get(String(centreRows[0]?.costCentreId)) ?? ''),
+      dueDate: b.dueDate ?? null,
+      overdue: Boolean(b.dueDate && startOfDay(b.dueDate) < today),
+      category: b.categoryId ? (cats.get(String(b.categoryId)) ?? '') : '',
+      categoryChangedBy: b.categoryChangedByName ?? '',
+      base: a.base,
+      gst: gstOf(a),
+      total: a.total,
+      tdsSection: b.payment?.tdsSection ?? 'none',
+      tdsRate: b.payment?.tdsRate ?? 0,
+      tdsAmount: b.payment?.tdsAmount ?? 0,
+      net: b.payment?.net ?? netPayable(a, b.payment?.tdsAmount ?? 0),
+      utr: b.payment?.utr ?? '',
+      runDate: b.payment?.runDate ?? null,
+      notReady,
+    };
+  });
+
+  const scheduleDates = upcomingRunDates(settings.schedule, today, 60).slice(0, 8);
+  const billDates = rows.map((r) => r.runDate).filter((d): d is Date => Boolean(d));
+  const runDates = [...new Map([...scheduleDates, ...billDates].map((d) => [startOfDay(d).getTime(), startOfDay(d)])).values()].sort((x, y) => x.getTime() - y.getTime());
+
+  const requested = runDateInput ? startOfDay(new Date(runDateInput)) : null;
+  const selected = requested && !Number.isNaN(requested.getTime()) ? requested : (runDates.find((d) => d >= today) ?? runDates[0] ?? null);
+
+  const inRun = selected ? rows.filter((r) => r.runDate && isSameDay(r.runDate, selected) && !r.notReady) : [];
+  const notInRun = rows.filter((r) => !inRun.includes(r));
+  const sum = (key: 'base' | 'gst' | 'tdsAmount' | 'net') => inRun.reduce((t, r) => t + r[key], 0);
+  return {
+    runDates: runDates.map((d) => ({ date: d, count: rows.filter((r) => r.runDate && isSameDay(r.runDate, d) && !r.notReady).length })),
+    selected,
+    inRun,
+    notInRun,
+    summary: { bills: inRun.length, base: sum('base'), gst: sum('gst'), tds: sum('tdsAmount'), net: sum('net') },
+  };
+}
+
+export const paymentEdit = z.object({
+  categoryId: z.string().refine(isValidId).optional(),
+  tdsSection: z.enum(TDS_SECTIONS).optional(),
+  tdsRate: z.number().min(0).max(100).optional(),
+  runDate: z.coerce.date().nullable().optional(),
+  utr: z.string().trim().max(40).optional(),
+});
+
+/** Finance adjusts a bill before paying it: category, TDS, run date or UTR. */
+export async function updatePayment(actor: Actor, billId: string, input: z.input<typeof paymentEdit>) {
+  assertFinance(actor);
+  const e = paymentEdit.parse(input);
+  if (!isValidId(billId)) throw notFound('Bill not found.');
+  const bill = await Bill.findById(billId);
+  if (!bill) throw notFound('Bill not found.');
+  if (!['awaiting_finance', 'scheduled'].includes(bill.status as string)) throw conflict('Only approved, unpaid bills can be changed here.');
+
+  const changes: string[] = [];
+  if (e.categoryId && e.categoryId !== String(bill.categoryId)) {
+    if (!(await CostCategory.exists({ _id: e.categoryId, status: 'active' }))) throw badRequest('Pick an active cost category.');
+    bill.history.push({ at: new Date(), byId: toId(actor.id), byName: actor.name, action: 'category_changed', from: String(bill.categoryId ?? ''), to: e.categoryId });
+    bill.categoryId = toId(e.categoryId);
+    bill.categoryChangedById = toId(actor.id);
+    bill.categoryChangedByName = actor.name;
+    changes.push('category');
+  }
+  const payment = { ...(bill.payment ?? {}) } as NonNullable<typeof bill.payment>;
+  if (e.tdsSection !== undefined) payment.tdsSection = e.tdsSection;
+  if (e.tdsRate !== undefined) payment.tdsRate = e.tdsSection === 'none' ? 0 : e.tdsRate;
+  if (e.tdsSection === 'none') payment.tdsRate = 0;
+  if (e.tdsSection !== undefined || e.tdsRate !== undefined) {
+    const a = amountsOf(bill.amounts);
+    payment.tdsAmount = tdsAmount(a.base, payment.tdsRate ?? 0);
+    payment.net = netPayable(a, payment.tdsAmount);
+    changes.push('TDS');
+  }
+  if (e.runDate !== undefined) {
+    payment.runDate = e.runDate ? startOfDay(e.runDate) : undefined;
+    changes.push('run date');
+  }
+  if (e.utr !== undefined) payment.utr = e.utr;
+  bill.payment = payment;
+  await bill.save();
+  if (changes.length) await audit(actor, 'payment', String(bill._id), 'updated', `Changed ${changes.join(', ')} on ${bill.number}`);
+  return bill.toObject();
+}
+
+const BANK_COLUMNS = ['Payment Date', 'Beneficiary Name', 'Account Number', 'IFSC', 'Amount', 'Reference', 'Invoice No', 'Beneficiary Email'];
+
+/**
+ * Builds the bank upload file for the chosen bills and marks them scheduled.
+ * Generic CSV for now; it will follow the bank's template once that is provided.
+ */
+export async function bankUploadFile(actor: Actor, runDate: Date, billIds: string[]) {
+  assertFinance(actor);
+  if (billIds.length === 0) throw badRequest('Pick at least one bill.');
+  const bills = await Bill.find({ _id: { $in: billIds.filter(isValidId) }, status: { $in: ['awaiting_finance', 'scheduled'] } });
+  if (bills.length !== billIds.length) throw conflict('Some bills are no longer ready to pay. Refresh and try again.');
+  const vendors = new Map((await Vendor.find({ _id: { $in: bills.map((b) => b.vendorId) } }).lean()).map((v) => [String(v._id), v]));
+
+  const rows = bills.map((b) => {
+    const v = vendors.get(String(b.vendorId));
+    if (!v || v.status !== 'verified' || !v.bank?.account || !v.bank?.ifsc) throw conflict(`${b.number}: the vendor isn’t verified or has no bank details.`);
+    const net = b.payment?.net ?? netPayable(amountsOf(b.amounts), b.payment?.tdsAmount ?? 0);
+    return [toISODate(runDate), v.bank.holder || v.legalName, v.bank.account, v.bank.ifsc, toRupees(net).toFixed(2), b.number, b.invoiceNo ?? '', v.accountsEmail ?? ''];
+  });
+
+  const now = new Date();
+  for (const b of bills) {
+    const from = b.status;
+    b.status = 'scheduled';
+    b.payment = { ...(b.payment ?? {}), runDate: startOfDay(runDate), scheduledAt: now } as NonNullable<typeof b.payment>;
+    if (from !== 'scheduled') b.history.push({ at: now, byId: toId(actor.id), byName: actor.name, action: 'scheduled', from, to: 'scheduled' });
+    await b.save();
+  }
+  await audit(actor, 'payment', null, 'bank_file', `Downloaded the bank file for ${bills.length} bills (run ${toISODate(runDate)})`);
+  // A leading apostrophe stops spreadsheets turning account numbers into scientific notation.
+  return Papa.unparse({ fields: BANK_COLUMNS, data: rows.map((r) => r.map((c, i) => (i === 2 ? `'${c}` : c))) });
+}
+
+/**
+ * Reads the bank's confirmation CSV and returns UTRs matched to our bills by the reference
+ * (bill number) column. Nothing is saved; Finance reviews and then marks the bills paid.
+ */
+export async function matchBankConfirmation(actor: Actor, csv: string) {
+  assertFinance(actor);
+  const parsed = Papa.parse<Record<string, string>>(csv.replace(/^﻿/, ''), { header: true, skipEmptyLines: 'greedy', transformHeader: (h) => h.trim().toLowerCase() });
+  const fields = parsed.meta.fields ?? [];
+  const refCol = fields.find((f) => /reference|ref|remark|narration|bill/.test(f));
+  const utrCol = fields.find((f) => /utr|transaction id|txn|bank ref/.test(f));
+  if (!refCol || !utrCol) throw badRequest('The file needs a reference (bill number) column and a UTR column.');
+  const numbers = new Map<string, string>();
+  const unmatched: string[] = [];
+  for (const row of parsed.data) {
+    const ref = (row[refCol] ?? '').match(/KB-\d{4}-\d{4,}/i)?.[0]?.toUpperCase();
+    const utr = (row[utrCol] ?? '').trim();
+    if (ref && utr) numbers.set(ref, utr);
+    else if (utr || row[refCol]) unmatched.push(row[refCol] ?? utr);
+  }
+  const bills = await Bill.find({ number: { $in: [...numbers.keys()] }, status: { $in: ['awaiting_finance', 'scheduled'] } }).select('number').lean();
+  const found = new Set(bills.map((b) => b.number));
+  for (const n of numbers.keys()) if (!found.has(n)) unmatched.push(n);
+  return { matches: bills.map((b) => ({ billId: String(b._id), number: b.number, utr: numbers.get(b.number)! })), unmatched };
+}
+
+export const markPaidInput = z.object({
+  paidOn: z.coerce.date(),
+  bills: z.array(z.object({ billId: z.string().refine(isValidId), utr: z.string().trim().min(4, 'Enter the UTR.').max(40) })).min(1),
+});
+
+export async function markPaid(actor: Actor, input: z.input<typeof markPaidInput>) {
+  assertFinance(actor);
+  const { paidOn, bills: items } = markPaidInput.parse(input);
+  const bills = await Bill.find({ _id: { $in: items.map((i) => i.billId) }, status: 'scheduled' });
+  if (bills.length !== items.length) throw conflict('Only bills in the bank file (scheduled) can be marked paid.');
+  const vendors = new Map((await Vendor.find({ _id: { $in: bills.map((b) => b.vendorId) } }).select('bank').lean()).map((v) => [String(v._id), v]));
+  for (const b of bills) {
+    const utr = items.find((i) => i.billId === String(b._id))!.utr;
+    b.status = 'paid';
+    b.payment = { ...(b.payment ?? {}), utr, paidAt: startOfDay(paidOn), paidToAccount: vendors.get(String(b.vendorId))?.bank?.account?.slice(-4) ?? '' } as NonNullable<typeof b.payment>;
+    b.history.push({ at: new Date(), byId: toId(actor.id), byName: actor.name, action: 'paid', from: 'scheduled', to: 'paid', comment: `UTR ${utr}` });
+    await b.save();
+    await notifyBill('paid', b.toObject(), { actorName: actor.name });
+  }
+  await audit(actor, 'payment', null, 'paid', `Marked ${bills.length} bills as paid`);
+  return { paid: bills.length };
+}
+
+/** Names of requesters for filters. */
+export async function requesterNames() {
+  return User.find({ roles: 'requester' }).select('name').sort({ name: 1 }).lean();
+}

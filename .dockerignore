@@ -1,0 +1,14 @@
+node_modules
+.next
+.git
+coverage
+uploads
+uploads-test
+uploads-sandbox
+.env
+.env.*
+!.env.example
+*.pem
+*-service-account*.json
+gcp-key*.json
+docs/bank-template

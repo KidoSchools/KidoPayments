@@ -1,0 +1,63 @@
+{
+    "name": "kido-payments",
+    "version": "0.1.0",
+    "private": true,
+    "description": "Kido Payments: upload, approve and pay vendor bills",
+    "engines": {
+        "node": ">=22"
+    },
+    "scripts": {
+        "dev": "node scripts/next.mjs dev --webpack",
+        "build": "node scripts/next.mjs build --webpack",
+        "start": "node scripts/next.mjs start",
+        "lint": "eslint .",
+        "format": "prettier --write .",
+        "format:check": "prettier --check .",
+        "typecheck": "tsc --noEmit",
+        "test": "vitest run",
+        "test:watch": "vitest",
+        "test:coverage": "vitest run --coverage",
+        "sandbox": "node --env-file=.env.local --import tsx scripts/sandbox.ts",
+        "dev:sandbox": "node scripts/sandbox-dev.mjs"
+    },
+    "dependencies": {
+        "@google-cloud/storage": "^9.0.0",
+        "@google/genai": "^3.8.0",
+        "@kenjiuno/msgreader": "^1.29.0",
+        "jose": "^6.3.0",
+        "mailparser": "^3.15.2",
+        "mongoose": "^9.13.2",
+        "next": "^16.5.1",
+        "nodemailer": "^10.6.4",
+        "papaparse": "^5.7.1",
+        "react": "^19.3.1",
+        "react-dom": "^19.3.1",
+        "zod": "^4.6.7"
+    },
+    "devDependencies": {
+        "@next/swc-wasm-nodejs": "^16.5.1",
+        "@testing-library/dom": "^10.4.2",
+        "@testing-library/jest-dom": "^6.9.1",
+        "@testing-library/react": "^16.3.3",
+        "@testing-library/user-event": "^14.6.14",
+        "@types/mailparser": "^3.9.0",
+        "@types/node": "^26.6.11",
+        "@types/nodemailer": "^8.0.2",
+        "@types/papaparse": "^5.5.2",
+        "@types/react": "^19.3.3",
+        "@types/react-dom": "^19.3.0",
+        "@vitejs/plugin-react": "^5.2.0",
+        "@vitest/coverage-v8": "3.2",
+        "eslint": "^9.39.5",
+        "eslint-config-next": "^16.5.1",
+        "jsdom": "^31.0.1",
+        "mongodb-memory-server": "^11.4.0",
+        "prettier": "^3.10.2",
+        "tsx": "^4.23.15",
+        "typescript": "5.9",
+        "vitest": "3.2"
+    },
+    "overrides": {
+        "rollup": "npm:@rollup/wasm-node@^4"
+    }
+}

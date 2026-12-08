@@ -1,0 +1,115 @@
+import { Schema, type InferSchemaType } from 'mongoose';
+import { BILL_STATUSES, TDS_SECTIONS } from '@/domain/types';
+import { modelFor, ObjectId, type Id } from './common';
+
+export const ENVELOPE_MODES = ['none', 'email', 'po'] as const;
+export const SPLIT_METHODS = ['single', 'equal', 'pct', 'amount'] as const;
+
+const amountsSchema = new Schema(
+  {
+    base: { type: Number, default: null },
+    cgst: { type: Number, default: 0 },
+    sgst: { type: Number, default: 0 },
+    igst: { type: Number, default: 0 },
+    total: { type: Number, default: null },
+  },
+  { _id: false },
+);
+
+const splitRowSchema = new Schema(
+  {
+    costCentreId: { type: ObjectId, ref: 'CostCentre', required: true },
+    pct: { type: Number },
+    amount: { type: Number },
+  },
+  { _id: false },
+);
+
+const historySchema = new Schema(
+  {
+    at: { type: Date, default: () => new Date() },
+    byId: { type: ObjectId, ref: 'User' },
+    byName: { type: String, default: '' },
+    action: { type: String, required: true },
+    from: { type: String },
+    to: { type: String },
+    comment: { type: String },
+    reasons: { type: [String], default: undefined },
+  },
+  { _id: false },
+);
+
+const billSchema = new Schema(
+  {
+    number: { type: String, required: true, unique: true },
+    requesterId: { type: ObjectId, ref: 'User', required: true, index: true },
+    status: { type: String, enum: BILL_STATUSES, default: 'draft', index: true },
+
+    vendorId: { type: ObjectId, ref: 'Vendor', index: true },
+    vendorName: { type: String, default: '' },
+    gstin: { type: String, default: '', uppercase: true, trim: true },
+    invoiceNo: { type: String, default: '', trim: true },
+    invoiceDate: { type: Date },
+    billDueDate: { type: Date },
+    amounts: { type: amountsSchema, default: () => ({}) },
+
+    /** What the bill reader found: { field: { value, confidence } }. Kept to show edits. */
+    read: { type: Schema.Types.Mixed, default: null },
+    readAt: { type: Date },
+
+    categoryId: { type: ObjectId, ref: 'CostCategory' },
+    categorySuggestion: {
+      categoryId: { type: ObjectId, ref: 'CostCategory' },
+      confidence: { type: String },
+      source: { type: String },
+    },
+    categoryChangedById: { type: ObjectId, ref: 'User' },
+    categoryChangedByName: { type: String },
+
+    split: {
+      method: { type: String, enum: SPLIT_METHODS, default: 'single' },
+      rows: { type: [splitRowSchema], default: [] },
+    },
+
+    envelope: {
+      mode: { type: String, enum: ENVELOPE_MODES, default: 'none' },
+      approvalId: { type: ObjectId, ref: 'Approval' },
+    },
+    overReason: { type: String, default: '' },
+    notes: { type: String, default: '' },
+    urgent: { type: Boolean, default: false },
+
+    billFileId: { type: ObjectId, ref: 'FileObject' },
+    otherFileIds: { type: [{ type: ObjectId, ref: 'FileObject' }], default: [] },
+
+    l1ApproverId: { type: ObjectId, ref: 'User', index: true },
+    l2ApproverId: { type: ObjectId, ref: 'User', index: true },
+    needsL2: { type: Boolean, default: false },
+    l2Reasons: { type: [String], default: [] },
+    l1Note: { type: String, default: '' },
+
+    submittedAt: { type: Date },
+    dueDate: { type: Date },
+
+    payment: {
+      runDate: { type: Date },
+      tdsSection: { type: String, enum: TDS_SECTIONS },
+      tdsRate: { type: Number },
+      tdsAmount: { type: Number },
+      net: { type: Number },
+      utr: { type: String },
+      paidAt: { type: Date },
+      paidToAccount: { type: String },
+      scheduledAt: { type: Date },
+    },
+
+    history: { type: [historySchema], default: [] },
+  },
+  { timestamps: true },
+);
+billSchema.index({ vendorId: 1, invoiceNo: 1 });
+billSchema.index({ 'envelope.approvalId': 1 });
+billSchema.index({ status: 1, 'payment.runDate': 1 });
+
+export type BillDoc = InferSchemaType<typeof billSchema> & { _id: Id; createdAt: Date; updatedAt: Date };
+export const Bill = modelFor('Bill', billSchema);
