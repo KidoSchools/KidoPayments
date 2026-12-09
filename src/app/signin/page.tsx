@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
+import { GoogleG } from '@/components/GoogleG';
 import { Icon } from '@/components/Icon';
 import { isGoogleSignInConfigured } from '@/lib/config';
 import { SESSION_COOKIE } from '@/lib/session';
@@ -35,7 +36,15 @@ export default async function SignInPage({ searchParams }: { searchParams: Promi
           <img src="/brand/kido-logo-white.png" alt="Kido" width={152} height={65} />
           <span>Payments</span>
         </div>
-        <h1>every bill, approved and paid, on time</h1>
+        <h1>
+          every bill,
+          <br />
+          approved and paid,
+          <br />
+          on time
+        </h1>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img className="signin-art" src="/brand/signin-abacus.jpg" alt="" width={680} height={520} />
       </section>
 
       <section className="signin-panel">
@@ -48,8 +57,8 @@ export default async function SignInPage({ searchParams }: { searchParams: Promi
                   {note}
                 </div>
               )}
-              <a className="btn btn-secondary btn-block signin-btn" href="/api/auth/google" aria-disabled={!configured || undefined}>
-                <Icon name="google" color="var(--navy)" />
+              <a className="signin-btn" href="/api/auth/google" aria-disabled={!configured || undefined}>
+                <GoogleG />
                 Continue with Google
               </a>
             </>
@@ -78,19 +87,21 @@ export default async function SignInPage({ searchParams }: { searchParams: Promi
                 )}
               </div>
               {noAccess && (
-                <a className="btn btn-primary btn-block signin-btn" href="/api/auth/google">
+                <a className="signin-btn signin-btn-solid" href="/api/auth/google">
                   Try again
                 </a>
               )}
-              <a className="btn btn-secondary btn-block signin-btn" href="/api/auth/google">
-                <Icon name="google" color="var(--navy)" />
+              <a className="signin-btn" href="/api/auth/google">
+                <GoogleG />
                 Use a different Google account
               </a>
             </>
           )}
 
-          <p className="small" style={{ textAlign: 'center', margin: 0 }}>
-            Trouble signing in? Write an email to <a href="mailto:finance.india@kidoschools.in">finance.india@kidoschools.in</a>
+          <p className="signin-help">
+            Trouble signing in? Write an email to
+            <br />
+            <a href="mailto:finance.india@kidoschools.in">finance.india@kidoschools.in</a>
           </p>
         </div>
       </section>
