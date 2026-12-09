@@ -1,4 +1,4 @@
-import { normaliseBillReading, readApproval, readBill, setGenerate } from './extraction';
+import { modelProblem, normaliseBillReading, readApproval, readBill, setGenerate } from './extraction';
 
 const PDF = { contentType: 'application/pdf', data: Buffer.from('%PDF-1.4') };
 
@@ -45,11 +45,37 @@ describe('bill reading', () => {
     expect(call.mimeType).toBe('application/pdf');
   });
 
-  it('turns model failures into a friendly message', async () => {
+  it('turns model failures into a friendly message, logged as plain text', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     setGenerate(async () => {
-      throw new Error('quota');
+      throw new Error('socket hang up');
     });
-    await expect(readBill(PDF, [])).rejects.toThrow(/couldn’t read/);
+    await expect(readBill(PDF, [])).rejects.toMatchObject({ status: 503, message: expect.stringMatching(/couldn’t read/) });
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('Bill reading failed: socket hang up'));
+    expect(typeof log.mock.calls[0][0]).toBe('string');
+    log.mockRestore();
+  });
+
+  it('says plainly when Google refuses for a setup reason', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fail = (status: number, message: string) =>
+      setGenerate(async () => {
+        throw Object.assign(new Error(message), { status });
+      });
+    fail(403, '{"error":{"code":403,"message":"The Gemini API free tier is not available for this project. To use the Gemini API, please set up billing"}}');
+    await expect(readBill(PDF, [])).rejects.toMatchObject({ status: 503, message: expect.stringMatching(/needs billing set up/) });
+    fail(400, 'API key not valid. Please pass a valid API key.');
+    await expect(readBill(PDF, [])).rejects.toThrow(/API key isn’t valid/);
+    fail(429, 'RESOURCE_EXHAUSTED');
+    await expect(readBill(PDF, [])).rejects.toThrow(/usage limit/);
+    log.mockRestore();
+  });
+});
+
+describe('modelProblem', () => {
+  it('ignores ordinary failures', () => {
+    expect(modelProblem(new Error('timeout'))).toBeNull();
+    expect(modelProblem(null)).toBeNull();
   });
 });
 

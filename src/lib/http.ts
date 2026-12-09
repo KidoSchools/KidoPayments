@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { ZodError, type ZodType } from 'zod';
 import { AppError, badRequest } from './errors';
+import { logError } from './log';
 
 /** Wraps a route handler: turns AppError / ZodError into JSON responses and hides unexpected errors. */
 export function route<A extends unknown[]>(handler: (...args: A) => Promise<Response>) {
@@ -28,7 +29,7 @@ export function errorResponse(err: unknown): Response {
       { status: 400 },
     );
   }
-  console.error('Unhandled API error', err);
+  logError('Unhandled API error', err);
   return NextResponse.json({ error: 'Something went wrong. Please try again.', code: 'error' }, { status: 500 });
 }
 

@@ -1,5 +1,6 @@
 import type { Transporter } from 'nodemailer';
 import { config } from '@/lib/config';
+import { logError } from '@/lib/log';
 import { formatINR } from '@/lib/money';
 import { EmailOutbox } from '@/models/Support';
 import { User } from '@/models/User';
@@ -51,11 +52,11 @@ export async function sendEmail(e: Email): Promise<void> {
       await send({ ...e, to });
       await EmailOutbox.updateOne({ _id: row._id }, { status: 'sent', sentAt: new Date() });
     } catch (err) {
-      console.error('Email failed', err);
+      logError('Email failed', err);
       await EmailOutbox.updateOne({ _id: row._id }, { status: 'failed', error: String((err as Error).message ?? err) });
     }
   } catch (err) {
-    console.error('Could not queue email', err);
+    logError('Could not queue email', err);
   }
 }
 

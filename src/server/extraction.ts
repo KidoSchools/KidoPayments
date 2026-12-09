@@ -3,6 +3,7 @@ import type { Confidence } from '@/domain/types';
 import { config, isExtractionConfigured } from '@/lib/config';
 import { parseDate } from '@/lib/dates';
 import { unavailable } from '@/lib/errors';
+import { logError } from '@/lib/log';
 import { toPaise } from '@/lib/money';
 
 /**
@@ -141,9 +142,25 @@ export async function readBill(file: { contentType: string; data: Buffer }, cate
     const text = await generate({ mimeType: file.contentType, data: file.data, text: null, prompt, schema });
     return normaliseBillReading(parseJson(text));
   } catch (err) {
-    console.error('Bill reading failed', err);
-    throw unavailable('We couldn’t read this bill. Try again, or enter the details by hand.');
+    logError('Bill reading failed', err);
+    throw unavailable(modelProblem(err) ?? 'We couldn’t read this bill. Try again, or enter the details by hand.');
   }
+}
+
+/**
+ * A plain-language message when Google refused the request for a setup reason
+ * (billing, key, quota), so people know it isn't their bill. Null for other failures.
+ */
+export function modelProblem(err: unknown): string | null {
+  const e = err as { status?: unknown; message?: unknown } | null;
+  const status = Number(e?.status);
+  const text = typeof e?.message === 'string' ? e.message : '';
+  const manual = ' Enter the details by hand for now, and tell your admin.';
+  if (/billing|free tier is not available/i.test(text)) return `Bill reading is switched off: the Gemini account needs billing set up.${manual}`;
+  if (status === 401 || /API key not valid|API_KEY_INVALID/i.test(text)) return `Bill reading is switched off: the Gemini API key isn’t valid.${manual}`;
+  if (status === 403) return `Bill reading is switched off: Google refused access to Gemini.${manual}`;
+  if (status === 429 || /quota|RESOURCE_EXHAUSTED/i.test(text)) return 'Bill reading is busy right now (usage limit reached). Try again in a few minutes, or enter the details by hand.';
+  return null;
 }
 
 /* ---------------- Earlier approvals: email or PO ---------------- */
@@ -224,7 +241,7 @@ export async function readApproval(file: { contentType: string; data: Buffer }):
       vendorName: str(raw.vendorName),
     };
   } catch (err) {
-    console.error('Approval reading failed', err);
+    logError('Approval reading failed', err);
     return fallback;
   }
 }

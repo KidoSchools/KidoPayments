@@ -93,6 +93,8 @@ export function BillForm({ initial, centres, categories, baseCentreId, extractio
   const [checks, setChecks] = useState(initial?.checks ?? null);
   const [uploading, setUploading] = useState(false);
   const [extracting, setExtracting] = useState(false);
+  /** The person chose to type the details, or reading failed. */
+  const [manual, setManual] = useState(false);
   const [busy, setBusy] = useState<'save' | 'submit' | null>(null);
   const [error, setError] = useState('');
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -229,6 +231,7 @@ export function BillForm({ initial, centres, categories, baseCentreId, extractio
       }
     } catch (e) {
       setError((e as Error).message);
+      setManual(true);
     } finally {
       setExtracting(false);
     }
@@ -385,7 +388,7 @@ export function BillForm({ initial, centres, categories, baseCentreId, extractio
     );
   };
 
-  const showFields = Boolean(reading) || !extractionOn || Boolean(b?.invoiceNo || b?.amounts?.total);
+  const showFields = Boolean(reading) || !extractionOn || manual || Boolean(b?.invoiceNo || b?.amounts?.total);
 
   return (
     <>
@@ -433,10 +436,17 @@ export function BillForm({ initial, centres, categories, baseCentreId, extractio
 
             {billFile && !reading && extractionOn && (
               <div className="notice notice-plain" style={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-                <span>{extracting ? 'Reading the bill…' : 'Bill uploaded. We can read the details from it.'}</span>
-                <button type="button" className="btn btn-primary btn-sm" onClick={extract} disabled={extracting || !billId}>
-                  <Icon name="spark" size={16} /> {extracting ? 'Reading…' : 'Extract details'}
-                </button>
+                <span>{extracting ? 'Reading the bill…' : manual ? 'Enter the details from the bill below, or try reading it again.' : 'Bill uploaded. We can read the details from it.'}</span>
+                <span className="row">
+                  {!manual && (
+                    <button type="button" className="btn-link small" onClick={() => setManual(true)} disabled={extracting}>
+                      Enter by hand
+                    </button>
+                  )}
+                  <button type="button" className="btn btn-primary btn-sm" onClick={extract} disabled={extracting || !billId}>
+                    <Icon name="spark" size={16} /> {extracting ? 'Reading…' : manual ? 'Try reading again' : 'Extract details'}
+                  </button>
+                </span>
               </div>
             )}
             {billFile && !extractionOn && !reading && <p className="small muted">Bill reading isn’t set up yet. Enter the details from the bill.</p>}
