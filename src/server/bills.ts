@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import { canDecide, canViewBill, hasRole, isActionNeeded, type BillAccessFacts } from '@/domain/access';
 import { allocateSplit, checkTotal, type Amounts, type TotalCheck } from '@/domain/billMath';
-import { suggestCategory } from '@/domain/categorySuggest';
 import type { EnvelopeUsage } from '@/domain/envelope';
 import { BILL_STATUSES, type BillStatus, type Confidence, type Decision, type TdsSection } from '@/domain/types';
 import { canWithdraw, decide, isEditable, level2Reasons, WorkflowError, type L2Reason } from '@/domain/workflow';
@@ -19,6 +18,7 @@ import { audit, formatRef, nextSeq } from './audit';
 import type { Actor } from './context';
 import { readBill, type BillReading } from './extraction';
 import { readFileFor } from './files';
+import { suggestForBill } from './learning';
 import { notifyBill } from './notify';
 import { getSettings } from './settings';
 import { addVendorFromBill } from './vendors';
@@ -206,34 +206,17 @@ export async function extractBill(actor: Actor, billId: string): Promise<Extract
   if (String(bill.requesterId) !== actor.id || !isEditable(bill.status as BillStatus)) throw notFound('Bill not found.');
   if (!bill.billFileId) throw badRequest('Upload the bill first.');
   const file = await readFileFor(actor, String(bill.billFileId));
-  const categories = await CostCategory.find({ status: 'active' }).select('name').lean();
+  const categories = await CostCategory.find({ status: 'active' }).select('code name description').lean();
   const reading = await readBill(file, categories.map((c) => c.name));
 
   const vendor = reading.gstin.value ? await Vendor.findOne({ gstin: reading.gstin.value, status: { $ne: 'blocked' } }).lean() : null;
-  const suggestion = await suggestFor(vendor, reading, categories);
+  const suggestion = await suggestForBill({ vendor, reading, categories });
 
   bill.read = reading;
   bill.readAt = new Date();
   bill.categorySuggestion = suggestion ? { categoryId: toId(suggestion.categoryId), confidence: suggestion.confidence, source: suggestion.source } : undefined;
   await bill.save();
   return { reading, vendor: vendor ? { id: String(vendor._id), legalName: vendor.legalName, status: vendor.status as string } : null, suggestion };
-}
-
-async function suggestFor(
-  vendor: { _id: unknown; usualCategoryId?: unknown } | null,
-  reading: BillReading,
-  categories: { _id: unknown; name: string }[],
-) {
-  const history = vendor
-    ? (await Bill.find({ vendorId: vendor._id, status: { $in: ['awaiting_finance', 'scheduled', 'paid'] }, categoryId: { $exists: true } }).sort({ submittedAt: -1 }).limit(20).select('categoryId').lean()).map((b) => String(b.categoryId))
-    : [];
-  const byName = reading.category.value ? categories.find((c) => c.name.toLowerCase() === reading.category.value!.toLowerCase()) : undefined;
-  return suggestCategory({
-    history,
-    vendorUsualCategoryId: sid(vendor?.usualCategoryId),
-    fromBill: byName ? { categoryId: String(byName._id), confidence: reading.category.confidence } : null,
-    validIds: new Set(categories.map((c) => String(c._id))),
-  });
 }
 
 /* ------------------------------------------------------------------ */

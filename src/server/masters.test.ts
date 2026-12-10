@@ -1,4 +1,4 @@
-import { CostCentre } from '@/models/Masters';
+import { CostCategory, CostCentre } from '@/models/Masters';
 import { resetTestDb, startTestDb, stopTestDb } from '../../tests/db';
 import { actorOf, makeUser } from '../../tests/factories';
 import { importMastersCsv, listMasters, saveMaster } from './masters';
@@ -55,5 +55,24 @@ describe('masters service', () => {
     expect(r.added).toBe(1);
     const [cat] = await listMasters('category');
     expect(cat).toMatchObject({ type: 'capital', zohoAccount: 'Furniture & Fixtures' });
+  });
+
+  it('imports category descriptions, and keeps them when the column is left out', async () => {
+    await importMastersCsv(admin, 'category', 'code,name,description\nRM,Repairs,"AC servicing, plumbing"\n');
+    expect((await listMasters('category'))[0]).toMatchObject({ description: 'AC servicing, plumbing' });
+    await importMastersCsv(admin, 'category', 'code,name\nRM,Repairs and maintenance\n');
+    expect((await listMasters('category'))[0]).toMatchObject({ name: 'Repairs and maintenance', description: 'AC servicing, plumbing' });
+  });
+
+  it('keeps the saved type and status when those columns are left out, and defaults new rows', async () => {
+    await saveMaster(admin, 'category', { code: 'FF', name: 'Furniture', type: 'capital', status: 'archived' });
+    await importMastersCsv(admin, 'category', 'code,name\nFF,Furniture and fixtures\nNEW,New one\n');
+    const [ff, added] = await Promise.all(['FF', 'NEW'].map((code) => CostCategory.findOne({ code }).lean()));
+    expect(ff).toMatchObject({ name: 'Furniture and fixtures', type: 'capital', status: 'archived' });
+    expect(added).toMatchObject({ type: 'operating', status: 'active', zohoAccount: '', description: '' });
+  });
+
+  it('limits a category description to 300 characters', async () => {
+    await expect(saveMaster(admin, 'category', { code: 'X', name: 'X', description: 'a'.repeat(301) })).rejects.toThrow(/300/);
   });
 });

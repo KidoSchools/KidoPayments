@@ -3,6 +3,7 @@ import { Icon } from '@/components/Icon';
 import { VENDOR_STATUSES } from '@/models/Vendor';
 import { pageActor, requirePageRole } from '@/server/page';
 import { listVendors, maskAccount } from '@/server/vendors';
+import { VendorImport } from './VendorImport';
 
 const STATUS = {
   to_verify: { label: 'To verify', pill: 'pill-warn' },
@@ -31,6 +32,7 @@ export default async function VendorsPage({ searchParams }: { searchParams: Prom
       <p className="small muted" style={{ margin: 0 }}>
         Only verified vendors with bank details can go into a payment run. Changing a verified vendor’s bank details sends it back for verification.
       </p>
+      <VendorImport />
       <form method="get" action="/admin/vendors" className="row" role="search" aria-label="Filter vendors">
         <input name="q" className="input" aria-label="Search vendors" placeholder="Name or GSTIN" defaultValue={q} style={{ maxWidth: 260 }} />
         <select name="status" className="select" aria-label="Status" defaultValue={status ?? ''} style={{ maxWidth: 180 }}>
@@ -46,7 +48,7 @@ export default async function VendorsPage({ searchParams }: { searchParams: Prom
         </button>
       </form>
       {vendors.length === 0 ? (
-        <p className="muted">{q || status ? 'No vendors match.' : 'No vendors yet. They are added here, or by requesters from a bill.'}</p>
+        <p className="muted">{q || status ? 'No vendors match.' : 'No vendors yet. Add them here, import a CSV, or requesters add them from a bill.'}</p>
       ) : (
         <div className="table-wrap">
           <table className="table table-cards">

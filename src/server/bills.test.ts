@@ -2,6 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { Bill } from '@/models/Bill';
+import { CategoryExample } from '@/models/CategoryExample';
 import { EmailOutbox } from '@/models/Support';
 import { Vendor } from '@/models/Vendor';
 import { resetTestDb, startTestDb, stopTestDb } from '../../tests/db';
@@ -292,6 +293,16 @@ describe('bills service', () => {
       expect(r.vendor?.id).toBe(vendorId);
       expect(r.suggestion).toMatchObject({ categoryId: String(team.category._id), confidence: 'high', source: 'vendor' });
       expect((await Bill.findById(d._id).lean())?.read).toBeTruthy();
+    });
+
+    it('suggests from how the vendor’s earlier bills were booked', async () => {
+      const other = await makeCategory({ code: 'HK', name: 'Housekeeping' });
+      for (let i = 0; i < 3; i++) await CategoryExample.create({ source: 'bill', vendorId, date: new Date(), categoryId: other._id });
+      setGenerate(async () => JSON.stringify({ gstin: { value: '29ABCDE1234F1Z5', confidence: 'high' }, items: { value: 'Floor   cleaner', confidence: 'high' } }));
+      const d = await saveDraft(requester, { billFileId: (await saveUpload(requester, { name: 'b.pdf', data: PDF }, 'bill')).id });
+      const r = await extractBill(requester, String(d._id));
+      expect(r.suggestion).toEqual({ categoryId: String(other._id), confidence: 'high', source: 'history' });
+      expect(r.reading.items.value).toBe('Floor cleaner');
     });
 
     it('marks the total as edited when it differs from what was read', async () => {

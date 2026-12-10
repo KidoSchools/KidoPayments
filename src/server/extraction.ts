@@ -17,7 +17,7 @@ export type Generate = (input: { mimeType: string; data: Buffer | null; text: st
 const conf = z.enum(['high', 'medium', 'low']).catch('low');
 const field = z.object({ value: z.string().nullable().catch(null), confidence: conf }).nullable().catch(null);
 
-const BILL_FIELDS = ['vendorName', 'gstin', 'invoiceNo', 'invoiceDate', 'dueDate', 'base', 'cgst', 'sgst', 'igst', 'total', 'category'] as const;
+const BILL_FIELDS = ['vendorName', 'gstin', 'invoiceNo', 'invoiceDate', 'dueDate', 'base', 'cgst', 'sgst', 'igst', 'total', 'category', 'items'] as const;
 const billRaw = z.object(Object.fromEntries(BILL_FIELDS.map((f) => [f, field.optional()])) as Record<(typeof BILL_FIELDS)[number], z.ZodOptional<typeof field>>);
 
 export interface ReadValue<T> {
@@ -38,6 +38,8 @@ export interface BillReading {
   total: ReadValue<number>;
   /** The model's guess at a category name, matched to our categories later. */
   category: ReadValue<string>;
+  /** A short summary of what was bought; the category suggestion learns from it. */
+  items: ReadValue<string>;
 }
 
 const fieldSchema = {
@@ -56,6 +58,7 @@ Return JSON with these fields, each as {"value": string|null, "confidence": "hig
 - cgst, sgst, igst: tax amounts (use "0" when not charged)
 - total: invoice total payable
 - category: one or two words for what was bought, chosen from: {categories}
+- items: what was bought, as a short summary of the line items (at most 20 words), e.g. "AC servicing for 4 units, gas refill"
 Amounts are plain numbers without currency symbols or commas, e.g. "33900.00".
 Use null when a value isn't on the document. Use "low" confidence when the text is unclear or you are guessing.`;
 
@@ -88,6 +91,7 @@ export function normaliseBillReading(json: unknown): BillReading {
     igst: money(raw.igst),
     total: money(raw.total),
     category: str(raw.category),
+    items: str(raw.items, (x) => x.trim().replace(/\s+/g, ' ').slice(0, 300)),
   };
 }
 
@@ -243,5 +247,76 @@ export async function readApproval(file: { contentType: string; data: Buffer }):
   } catch (err) {
     logError('Approval reading failed', err);
     return fallback;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Cost category                                                       */
+/* ------------------------------------------------------------------ */
+
+export interface CategoryChoice {
+  code: string;
+  name: string;
+  description: string;
+}
+
+export interface ClassifyInput {
+  bill: { vendorName: string; items: string; amount: number | null };
+  categories: CategoryChoice[];
+  /** How this vendor's earlier bills were booked: category code → number of bills. */
+  vendorHistory: { code: string; count: number }[];
+  /** Similar earlier bills (by description) and how they were booked. */
+  examples: { vendorName: string; description: string; code: string }[];
+}
+
+const CLASSIFY_PROMPT = `You assign a cost category to a vendor bill for the accounts team of a group of Indian preschools (Kido Schools).
+
+Categories (code: name. what goes here):
+{categories}
+
+The bill:
+- Vendor: {vendor}
+- What was bought: {items}
+- Amount: {amount}
+
+How this vendor's earlier bills were booked: {history}
+
+Similar earlier bills and how they were booked (descriptions of older bills may be rough):
+{examples}
+
+Return JSON {"code": the code of the best category, "confidence": "high"|"medium"|"low"}.
+Prefer how this vendor was booked before, unless what was bought clearly belongs elsewhere.
+Use "high" only when the bill clearly fits one category, and "low" when you are guessing.`;
+
+/**
+ * Asks Gemini for the cost category, giving it the category descriptions, the vendor's
+ * history and similar past bills. Returns null when it can't say (or isn't set up);
+ * a failure here never stops a bill being read.
+ */
+export async function classifyCategory(input: ClassifyInput): Promise<{ code: string; confidence: Confidence } | null> {
+  if (!generateImpl && !isExtractionConfigured()) return null;
+  const codes = input.categories.map((c) => c.code);
+  if (codes.length === 0) return null;
+  const rupees = input.bill.amount != null ? `₹${(input.bill.amount / 100).toLocaleString('en-IN')}` : 'not known';
+  const prompt = CLASSIFY_PROMPT.replace('{categories}', input.categories.map((c) => `- ${c.code}: ${c.name}.${c.description ? ` ${c.description}` : ''}`).join('\n'))
+    .replace('{vendor}', input.bill.vendorName || 'not known')
+    .replace('{items}', input.bill.items || 'not known')
+    .replace('{amount}', rupees)
+    .replace('{history}', input.vendorHistory.length ? input.vendorHistory.map((h) => `${h.code} × ${h.count}`).join(', ') : 'no earlier bills from this vendor')
+    .replace('{examples}', input.examples.length ? input.examples.map((e) => `- ${e.vendorName}: ${e.description} → ${e.code}`).join('\n') : '- none');
+  const schema = {
+    type: 'object',
+    properties: { code: { type: 'string', enum: codes }, confidence: { type: 'string', enum: ['high', 'medium', 'low'] } },
+    required: ['code', 'confidence'],
+  };
+  try {
+    const raw = parseJson(await generator()({ mimeType: 'text/plain', data: null, text: null, prompt, schema }));
+    const parsed = z.object({ code: z.string(), confidence: conf }).safeParse(raw);
+    if (!parsed.success) return null;
+    const code = parsed.data.code.trim().toUpperCase();
+    return codes.includes(code) ? { code, confidence: parsed.data.confidence } : null;
+  } catch (err) {
+    logError('Category suggestion failed', err);
+    return null;
   }
 }

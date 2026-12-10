@@ -1,4 +1,4 @@
-import { modelProblem, normaliseBillReading, readApproval, readBill, setGenerate } from './extraction';
+import { classifyCategory, modelProblem, normaliseBillReading, readApproval, readBill, setGenerate } from './extraction';
 
 const PDF = { contentType: 'application/pdf', data: Buffer.from('%PDF-1.4') };
 
@@ -103,5 +103,46 @@ describe('approval reading', () => {
     expect(r.amount.value).toBe(15_000_000);
     expect(r.purpose.value).toBe('AC servicing');
     expect(r.approvedBy.value).toBe('Priya Menon');
+  });
+});
+
+describe('category classification', () => {
+  const input = {
+    bill: { vendorName: 'Sharma', items: 'AC servicing', amount: 3_400_00 },
+    categories: [
+      { code: 'RM', name: 'Repairs', description: 'AC servicing, plumbing' },
+      { code: 'HK', name: 'Housekeeping', description: '' },
+    ],
+    vendorHistory: [{ code: 'RM', count: 4 }],
+    examples: [{ vendorName: 'Cool Air', description: 'AC gas refill', code: 'RM' }],
+  };
+  afterEach(() => setGenerate(null));
+
+  it('sends the categories, the bill, the vendor history and similar bills, and reads the pick', async () => {
+    let seen: { prompt: string; schema: object } | null = null;
+    setGenerate(async (i) => {
+      seen = i;
+      return JSON.stringify({ code: 'rm', confidence: 'high' });
+    });
+    expect(await classifyCategory(input)).toEqual({ code: 'RM', confidence: 'high' });
+    const { prompt, schema } = seen!;
+    expect(prompt).toContain('- RM: Repairs. AC servicing, plumbing');
+    expect(prompt).toContain('- HK: Housekeeping.');
+    expect(prompt).toContain('₹3,400');
+    expect(prompt).toContain('RM × 4');
+    expect(prompt).toContain('- Cool Air: AC gas refill → RM');
+    expect(JSON.stringify(schema)).toContain('"enum":["RM","HK"]');
+  });
+
+  it('returns null for an unknown code, a bad reply or a failed call', async () => {
+    setGenerate(async () => JSON.stringify({ code: 'XX', confidence: 'high' }));
+    expect(await classifyCategory(input)).toBeNull();
+    setGenerate(async () => 'not json');
+    expect(await classifyCategory(input)).toBeNull();
+    setGenerate(async () => {
+      throw Object.assign(new Error('quota'), { status: 429 });
+    });
+    expect(await classifyCategory(input)).toBeNull();
+    expect(await classifyCategory({ ...input, categories: [] })).toBeNull();
   });
 });

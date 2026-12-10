@@ -1,7 +1,7 @@
-import Papa from 'papaparse';
 import { z } from 'zod';
 import { canManageMasters } from '@/domain/access';
-import { badRequest, conflict, forbidden, notFound } from '@/lib/errors';
+import { cell, issuesText, readCsv } from '@/lib/csv';
+import { conflict, forbidden, notFound } from '@/lib/errors';
 import { CATEGORY_TYPES, CENTRE_TYPES, CostCategory, CostCentre, MASTER_STATUSES } from '@/models/Masters';
 import { audit } from './audit';
 import type { Actor } from './context';
@@ -25,6 +25,7 @@ export const categoryInput = z.object({
   code,
   name: z.string().trim().min(1, 'Enter a name.').max(100),
   zohoAccount: z.string().trim().max(100).default(''),
+  description: z.string().trim().max(300, 'Keep the description under 300 characters.').default(''),
   type: z.enum(CATEGORY_TYPES).default('operating'),
   status: z.enum(MASTER_STATUSES).default('active'),
 });
@@ -65,37 +66,35 @@ export interface ImportResult {
 }
 
 /**
- * Imports a CSV with headers code*, name*, type, status (plus zoho_account for categories).
+ * Imports a CSV with headers code*, name*, type, status (plus zoho_account and description for categories).
  * Rows are matched on code: new codes are added, existing ones updated. Nothing is saved if any row is invalid.
  */
 export async function importMastersCsv(actor: Actor, kind: Kind, csv: string): Promise<ImportResult> {
   if (!canManageMasters(actor)) throw forbidden();
-  const parsed = Papa.parse<Record<string, string>>(csv.replace(/^﻿/, ''), {
-    header: true,
-    skipEmptyLines: 'greedy',
-    transformHeader: (h) => h.trim().toLowerCase().replace(/\*/g, '').replace(/\s+/g, '_'),
-  });
-  if (!parsed.meta.fields?.includes('code') || !parsed.meta.fields.includes('name')) {
-    throw badRequest('The file needs “code” and “name” columns.');
-  }
-  if (parsed.data.length > 2000) throw badRequest('Import up to 2,000 rows at a time.');
+  const { columns, rows: csvRows } = readCsv(csv, { required: ['code', 'name'], maxRows: 2000 });
+  // Optional columns left out of the file keep what's already saved (new rows get the defaults).
+  const keep = (key: string, ...cols: string[]) => (!cols.some((c) => columns.includes(c)) ? [key] : []);
+  const untouched = [
+    ...keep('type', 'type'),
+    ...keep('status', 'status'),
+    ...(kind === 'category' ? [...keep('zohoAccount', 'zoho_account', 'zoho_books_account'), ...keep('description', 'description', 'what_goes_here')] : []),
+  ];
 
   const schema = kind === 'centre' ? centreInput : categoryInput;
-  const rows: z.infer<typeof schema>[] = [];
+  const rows: { set: Record<string, unknown>; onInsert: Record<string, unknown>; code: string }[] = [];
   const errors: ImportResult['errors'] = [];
   const seen = new Set<string>();
-  parsed.data.forEach((raw, i) => {
-    const row = i + 2; // header is row 1
+  csvRows.forEach(({ row, values: raw }) => {
     const candidate = {
       code: raw.code,
       name: raw.name,
       type: normaliseType(kind, raw.type),
       status: raw.status?.trim() ? raw.status.trim().toLowerCase() : undefined,
-      ...(kind === 'category' ? { zohoAccount: raw.zoho_account ?? raw.zoho_books_account ?? '' } : {}),
+      ...(kind === 'category' ? { zohoAccount: cell(raw, 'zoho_account', 'zoho_books_account'), description: cell(raw, 'description', 'what_goes_here') } : {}),
     };
     const result = schema.safeParse(candidate);
     if (!result.success) {
-      errors.push({ row, message: result.error.issues.map((x) => `${x.path.join('.')}: ${x.message}`).join('; ') });
+      errors.push({ row, message: issuesText(result.error.issues) });
       return;
     }
     if (seen.has(result.data.code)) {
@@ -103,14 +102,20 @@ export async function importMastersCsv(actor: Actor, kind: Kind, csv: string): P
       return;
     }
     seen.add(result.data.code);
-    rows.push(result.data);
+    const set: Record<string, unknown> = { ...result.data };
+    const onInsert: Record<string, unknown> = {};
+    for (const k of untouched) {
+      onInsert[k] = set[k];
+      delete set[k];
+    }
+    rows.push({ set, onInsert, code: result.data.code });
   });
   if (errors.length) return { added: 0, updated: 0, errors };
 
   const Model = modelOf(kind);
   const existing = new Set((await Model.find({ code: { $in: rows.map((r) => r.code) } }).select('code').lean()).map((d) => d.code));
   if (rows.length) {
-    await Model.bulkWrite(rows.map((r) => ({ updateOne: { filter: { code: r.code }, update: { $set: r }, upsert: true } })));
+    await Model.bulkWrite(rows.map((r) => ({ updateOne: { filter: { code: r.code }, update: { $set: r.set, $setOnInsert: r.onInsert }, upsert: true } })));
   }
   const updated = rows.filter((r) => existing.has(r.code)).length;
   const result = { added: rows.length - updated, updated, errors: [] };

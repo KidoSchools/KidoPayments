@@ -12,6 +12,7 @@ const ENTITIES: Record<string, string> = {
   bill: 'Bills',
   settings: 'Settings',
   payment: 'Payments',
+  learning: 'Category learning',
 };
 
 export default async function LogPage({ searchParams }: { searchParams: Promise<{ entity?: string; before?: string }> }) {

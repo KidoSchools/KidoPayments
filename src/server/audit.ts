@@ -1,7 +1,7 @@
 import { AuditLog, Counter } from '@/models/Support';
 import type { Actor } from './context';
 
-export type AuditEntity = 'user' | 'cost_centre' | 'cost_category' | 'vendor' | 'approval' | 'bill' | 'settings' | 'payment';
+export type AuditEntity = 'user' | 'cost_centre' | 'cost_category' | 'vendor' | 'approval' | 'bill' | 'settings' | 'payment' | 'learning';
 
 /** Records a change for the admin Change Log. */
 export async function audit(

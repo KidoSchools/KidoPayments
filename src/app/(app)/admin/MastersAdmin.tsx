@@ -14,6 +14,7 @@ export interface MasterJson {
   type: string;
   status: 'active' | 'archived';
   zohoAccount?: string;
+  description?: string;
 }
 
 type Kind = 'centres' | 'categories';
@@ -32,7 +33,8 @@ const TYPES: Record<Kind, { value: string; label: string }[]> = {
 
 const TEMPLATE: Record<Kind, string> = {
   centres: 'code,name,type,status\nKRC-01,Koramangala,centre,active\n',
-  categories: 'code,name,zoho_account,type,status\nRM,Repairs and maintenance,Repairs and Maintenance,operating,active\n',
+  categories:
+    'code,name,zoho_account,description,type,status\nRM,Repairs and maintenance,Repairs and Maintenance,"AC servicing, plumbing, electrical repairs, painting",operating,active\n',
 };
 
 export function MastersAdmin({ kind, items }: { kind: Kind; items: MasterJson[] }) {
@@ -46,7 +48,9 @@ export function MastersAdmin({ kind, items }: { kind: Kind; items: MasterJson[] 
   const fileRef = useRef<HTMLInputElement>(null);
   const noun = kind === 'centres' ? 'cost centre' : 'cost category';
   const typeLabel = new Map(TYPES[kind].map((t) => [t.value, t.label]));
-  const shown = items.filter((i) => (showArchived || i.status === 'active') && (!q || `${i.code} ${i.name}`.toLowerCase().includes(q.toLowerCase())));
+  const shown = items.filter(
+    (i) => (showArchived || i.status === 'active') && (!q || `${i.code} ${i.name} ${i.description ?? ''}`.toLowerCase().includes(q.toLowerCase())),
+  );
 
   const importCsv = async (file: File) => {
     setError('');
@@ -147,7 +151,10 @@ export function MastersAdmin({ kind, items }: { kind: Kind; items: MasterJson[] 
                   <td data-label="Code" className="strong">
                     {i.code}
                   </td>
-                  <td data-label="Name">{i.name}</td>
+                  <td data-label="Name">
+                    {i.name}
+                    {kind === 'categories' && i.description && <div className="small muted">{i.description}</div>}
+                  </td>
                   {kind === 'categories' && <td data-label="Zoho account">{i.zohoAccount || '—'}</td>}
                   <td data-label="Type">{typeLabel.get(i.type) ?? i.type}</td>
                   <td data-label="Status">
@@ -176,6 +183,7 @@ function MasterDialog({ kind, item, onClose }: { kind: Kind; item: MasterJson | 
   const [name, setName] = useState(item?.name ?? '');
   const [type, setType] = useState(item?.type ?? TYPES[kind][0].value);
   const [zoho, setZoho] = useState(item?.zohoAccount ?? '');
+  const [description, setDescription] = useState(item?.description ?? '');
   const [status, setStatus] = useState(item?.status ?? 'active');
   const [fields, setFields] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
@@ -185,7 +193,7 @@ function MasterDialog({ kind, item, onClose }: { kind: Kind; item: MasterJson | 
     setError('');
     setFields({});
     try {
-      const json = { code, name, type, status, ...(kind === 'categories' ? { zohoAccount: zoho } : {}) };
+      const json = { code, name, type, status, ...(kind === 'categories' ? { zohoAccount: zoho, description } : {}) };
       if (item) await apiFetch(`/api/masters/${kind}/${item._id}`, { method: 'PUT', json });
       else await apiFetch(`/api/masters/${kind}`, { json });
       toast({ text: `Saved ${code.toUpperCase()}` });
@@ -239,6 +247,14 @@ function MasterDialog({ kind, item, onClose }: { kind: Kind; item: MasterJson | 
           <label htmlFor="m-zoho">Zoho Books account</label>
           <input id="m-zoho" className="input" value={zoho} onChange={(e) => setZoho(e.target.value)} />
           <span className="field-hint">The account this category posts to in Zoho Books.</span>
+        </div>
+      )}
+      {kind === 'categories' && (
+        <div className="field">
+          <label htmlFor="m-desc">What goes here</label>
+          <textarea id="m-desc" className="textarea" rows={2} maxLength={300} value={description} onChange={(e) => setDescription(e.target.value)} aria-invalid={Boolean(fields.description)} />
+          <span className="field-hint">A line of typical items, e.g. “AC servicing, plumbing, electrical repairs, painting”. Helps the app suggest the right category.</span>
+          {fields.description && <span className="field-error">{fields.description}</span>}
         </div>
       )}
       {item && (

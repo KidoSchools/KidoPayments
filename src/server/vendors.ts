@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { canVerifyVendors } from '@/domain/access';
 import { TDS_SECTIONS } from '@/domain/types';
+import { vendorNameKey } from '@/domain/vendorName';
+import { cell, issuesText, readCsv, yesNo } from '@/lib/csv';
 import { badRequest, conflict, forbidden, notFound } from '@/lib/errors';
 import { isValidId, toId } from '@/models/common';
 import { CostCategory } from '@/models/Masters';
@@ -193,3 +195,154 @@ export async function countVendorsToVerify() {
 
 /** Masks all but the last 4 digits of a bank account. */
 export const maskAccount = (account: string | null | undefined) => (account ? `•••• ${account.slice(-4)}` : '');
+
+/* ------------------------------------------------------------------ */
+/* Bulk import                                                         */
+/* ------------------------------------------------------------------ */
+
+export interface VendorImportResult {
+  added: number;
+  updated: number;
+  /** Verified vendors whose bank details changed, sent back for verification. */
+  reverify: number;
+  errors: { row: number; message: string }[];
+}
+
+const ENTITY_ALIASES: Record<string, (typeof ENTITY_TYPES)[number]> = {
+  company: 'company', pvt_ltd: 'company', private_limited: 'company', ltd: 'company', limited: 'company', llp: 'firm',
+  firm: 'firm', partnership: 'firm', proprietorship: 'individual', proprietor: 'individual', individual: 'individual',
+};
+
+/**
+ * Imports vendors from a CSV. Rows are matched to existing vendors on GSTIN, then PAN,
+ * then name; blank cells keep what's saved. New vendors wait for Finance to verify, and a
+ * verified vendor whose bank details change goes back for verification. Nothing is saved
+ * if any row has a problem.
+ */
+export async function importVendorsCsv(actor: Actor, csv: string): Promise<VendorImportResult> {
+  if (!canVerifyVendors(actor)) throw forbidden();
+  const { rows } = readCsv(csv, { required: ['legal_name'], maxRows: 5000 });
+  const existing = await Vendor.find({}).lean();
+  const byGstin = new Map(existing.filter((v) => v.gstin).map((v) => [v.gstin as string, v]));
+  const byPan = new Map(existing.filter((v) => v.pan).map((v) => [v.pan as string, v]));
+  const byName = new Map(existing.map((v) => [vendorNameKey(v.legalName), v]));
+  const categories = await CostCategory.find({ status: 'active' }).select('code name').lean();
+  const catBy = new Map<string, string>();
+  for (const c of categories) {
+    catBy.set(c.code.toLowerCase(), String(c._id));
+    catBy.set(c.name.trim().toLowerCase(), String(c._id));
+  }
+
+  const errors: VendorImportResult['errors'] = [];
+  const plans: { id: string | null; data: z.infer<typeof vendorInput>; wasVerified: boolean; bankChanged: boolean; status: string }[] = [];
+  const seen = new Set<string>();
+  for (const { row, values } of rows) {
+    const problems: string[] = [];
+    const gstin = upper(cell(values, 'gstin'));
+    const pan = upper(cell(values, 'pan'));
+    const legalName = cell(values, 'legal_name', 'vendor_name', 'name');
+    const match = (gstin && byGstin.get(gstin)) || (pan && byPan.get(pan)) || byName.get(vendorNameKey(legalName)) || null;
+    const id = match ? String(match._id) : null;
+    const key = id ?? gstin ?? vendorNameKey(legalName);
+    if (seen.has(key)) problems.push('This vendor appears more than once in the file.');
+    seen.add(key);
+
+    // Start from what's saved; non-empty cells overwrite it.
+    const base: Record<string, unknown> = match ? JSON.parse(JSON.stringify(match)) : {};
+    const bank = { holder: '', account: '', ifsc: '', ...((base.bank as object) ?? {}) } as Record<string, string>;
+    const set = (k: string, v: unknown) => {
+      if (v !== '' && v != null) base[k] = v;
+    };
+    set('legalName', legalName);
+    set('gstin', gstin);
+    set('pan', pan);
+    set('address', cell(values, 'address'));
+    set('contactName', cell(values, 'contact_name', 'contact'));
+    set('phone', cell(values, 'phone', 'mobile'));
+    set('accountsEmail', cell(values, 'accounts_email', 'email'));
+    const entity = cell(values, 'entity_type', 'type');
+    if (entity) {
+      const e = ENTITY_ALIASES[entity.toLowerCase().replace(/[^a-z]+/g, '_')];
+      if (e) base.entityType = e;
+      else problems.push(`Entity type “${entity}” should be company, firm or individual.`);
+    }
+    const account = cell(values, 'bank_account', 'account_number');
+    if (/e\+/i.test(account)) problems.push('Excel has turned the bank account number into a short form like 1.23E+11. Format that column as Text and type the numbers again.');
+    else if (account) bank.account = account;
+    if (cell(values, 'bank_holder', 'account_holder')) bank.holder = cell(values, 'bank_holder', 'account_holder');
+    if (cell(values, 'bank_ifsc', 'ifsc')) bank.ifsc = cell(values, 'bank_ifsc', 'ifsc');
+    base.bank = bank;
+    const terms = cell(values, 'terms_days', 'payment_terms_days', 'terms');
+    if (terms) {
+      const n = Number(terms);
+      if (Number.isInteger(n)) base.termsDays = n;
+      else problems.push(`Terms “${terms}” should be a number of days.`);
+    }
+    const usual = cell(values, 'usual_category', 'category');
+    if (usual) {
+      const cid = catBy.get(usual.trim().toLowerCase());
+      if (cid) base.usualCategoryId = cid;
+      else problems.push(`No active category matches “${usual}”.`);
+    }
+    const msme = cell(values, 'msme');
+    if (msme) {
+      const b = yesNo(msme);
+      if (b == null) problems.push(`MSME should be yes or no, not “${msme}”.`);
+      else base.msme = b;
+    }
+    const section = cell(values, 'tds_section').toUpperCase();
+    if (section) {
+      const sec = section === 'NONE' ? 'none' : section;
+      const rateText = cell(values, 'tds_rate');
+      const rate = sec === 'none' ? 0 : Number(rateText.replace('%', ''));
+      if (!(TDS_SECTIONS as readonly string[]).includes(sec)) problems.push(`TDS section “${section}” isn’t one of ${TDS_SECTIONS.join(', ')}.`);
+      else if (sec !== 'none' && (!rateText || Number.isNaN(rate))) problems.push('Add the TDS rate for that section.');
+      else {
+        const others = ((base.tdsRates as { categoryId: unknown }[]) ?? []).filter((r) => r.categoryId);
+        base.tdsRates = [...others, { categoryId: null, section: sec, rate }];
+      }
+    }
+    // Keep only fields the form knows about (drops _id, status, timestamps and the like).
+    const result = vendorInput.safeParse(pickInput(base));
+    if (!result.success) problems.push(issuesText(result.error.issues));
+    if (problems.length) {
+      errors.push({ row, message: problems.join(' ') });
+      continue;
+    }
+    const d = result.data!;
+    const bankChanged = Boolean(match) && (match!.bank?.account !== d.bank.account || match!.bank?.ifsc !== d.bank.ifsc || match!.bank?.holder !== d.bank.holder);
+    plans.push({ id, data: d, wasVerified: match?.status === 'verified', bankChanged, status: (match?.status as string) ?? 'to_verify' });
+  }
+  if (errors.length) return { added: 0, updated: 0, reverify: 0, errors };
+
+  let added = 0;
+  let updated = 0;
+  let reverify = 0;
+  for (const p of plans) {
+    if (p.id) {
+      const back = p.wasVerified && p.bankChanged;
+      await Vendor.updateOne({ _id: p.id }, { $set: { ...toDoc(p.data), ...(back ? { status: 'to_verify' } : {}) } }, { runValidators: true });
+      updated += 1;
+      if (back) {
+        reverify += 1;
+        await audit(actor, 'vendor', p.id, 'bank_changed', `Bank details of ${p.data.legalName} changed by import; sent back for verification`);
+      }
+    } else {
+      await Vendor.create({ ...toDoc(p.data), status: 'to_verify', createdBy: toId(actor.id) });
+      added += 1;
+    }
+  }
+  await audit(actor, 'vendor', null, 'imported', `Imported vendors: ${added} added, ${updated} updated${reverify ? `, ${reverify} sent back for verification` : ''}`);
+  return { added, updated, reverify, errors: [] };
+}
+
+const INPUT_KEYS = Object.keys(vendorInput.shape);
+function pickInput(doc: Record<string, unknown>) {
+  const out: Record<string, unknown> = {};
+  for (const k of INPUT_KEYS) if (doc[k] !== undefined && doc[k] !== null) out[k] = doc[k];
+  // Saved documents store ids and dates as strings after JSON; the form expects these shapes.
+  if (Array.isArray(out.documents)) out.documents = (out.documents as { kind: string; fileId: unknown }[]).map((x) => ({ kind: x.kind, fileId: String(x.fileId) }));
+  if (Array.isArray(out.tdsRates)) out.tdsRates = (out.tdsRates as { categoryId: unknown; section: string; rate: number }[]).map((r) => ({ ...r, categoryId: r.categoryId ? String(r.categoryId) : null }));
+  if (out.usualCategoryId) out.usualCategoryId = String(out.usualCategoryId);
+  return out;
+}

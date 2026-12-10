@@ -13,6 +13,7 @@ import { User } from '@/models/User';
 import { Vendor } from '@/models/Vendor';
 import { audit } from './audit';
 import type { Actor } from './context';
+import { learnFromPaidBills } from './learning';
 import { notifyBill } from './notify';
 import { getSettings } from './settings';
 
@@ -248,6 +249,8 @@ export async function markPaid(actor: Actor, input: z.input<typeof markPaidInput
     await b.save();
     await notifyBill('paid', b.toObject(), { actorName: actor.name });
   }
+  // The final category of each paid bill teaches the category suggestion.
+  await learnFromPaidBills(bills.map((b) => b.toObject()));
   await audit(actor, 'payment', null, 'paid', `Marked ${bills.length} bills as paid`);
   return { paid: bills.length };
 }

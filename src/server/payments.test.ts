@@ -1,4 +1,5 @@
 import { Bill } from '@/models/Bill';
+import { CategoryExample } from '@/models/CategoryExample';
 import { Vendor } from '@/models/Vendor';
 import { addDays, todayIST } from '@/lib/dates';
 import { resetTestDb, startTestDb, stopTestDb } from '../../tests/db';
@@ -83,6 +84,8 @@ describe('payments service', () => {
     expect(paid?.status).toBe('paid');
     expect(paid?.payment?.utr).toBe('HDFCN52026110612345');
     expect(paid?.payment?.paidToAccount).toBe('9012');
+    // The paid bill's final category is learned from.
+    expect(await CategoryExample.findOne({ billId: b._id }).lean()).toMatchObject({ source: 'bill', categoryId: team.category._id, vendorKey: 'sharma' });
   });
 
   it('refuses bills whose vendor is not ready, and paying unscheduled bills', async () => {
