@@ -13,7 +13,8 @@ export const BLOCKED_COOKIE = 'kp_blocked';
 let jwks: JWTVerifyGetKey | null = null;
 const googleKeys = () => (jwks ??= createRemoteJWKSet(new URL(JWKS_URL)));
 
-export const redirectUri = () => `${config().APP_URL.replace(/\/$/, '')}/api/auth/callback/google`;
+/** Where Google sends the person back. Each address used must be listed on the OAuth client. */
+export const redirectUri = (origin = config().APP_URL) => `${origin.replace(/\/$/, '')}/api/auth/callback/google`;
 
 const b64url = (buf: Buffer) => buf.toString('base64url');
 
@@ -24,12 +25,12 @@ export function newOAuthState() {
   return { state, verifier, challenge };
 }
 
-export function buildAuthUrl(state: string, challenge: string): string {
+export function buildAuthUrl(state: string, challenge: string, origin?: string): string {
   const c = config();
   const url = new URL(AUTH_URL);
   url.search = new URLSearchParams({
     client_id: c.GOOGLE_CLIENT_ID ?? '',
-    redirect_uri: redirectUri(),
+    redirect_uri: redirectUri(origin),
     response_type: 'code',
     scope: 'openid email profile',
     state,
@@ -45,7 +46,7 @@ export function buildAuthUrl(state: string, challenge: string): string {
 export async function exchangeCode(
   code: string,
   verifier: string,
-  deps: { fetchFn?: typeof fetch; keys?: JWTVerifyGetKey } = {},
+  deps: { fetchFn?: typeof fetch; keys?: JWTVerifyGetKey; origin?: string } = {},
 ): Promise<GoogleProfile> {
   const c = config();
   const res = await (deps.fetchFn ?? fetch)(TOKEN_URL, {
@@ -55,7 +56,7 @@ export async function exchangeCode(
       code,
       client_id: c.GOOGLE_CLIENT_ID ?? '',
       client_secret: c.GOOGLE_CLIENT_SECRET ?? '',
-      redirect_uri: redirectUri(),
+      redirect_uri: redirectUri(deps.origin),
       grant_type: 'authorization_code',
       code_verifier: verifier,
     }),

@@ -35,10 +35,11 @@ export async function verifySession(token: string | undefined | null): Promise<S
   }
 }
 
-export function sessionCookieOptions(maxAgeSeconds = config().SESSION_HOURS * 3600) {
+/** `origin` is the address the person is using; cookies are Secure on https. */
+export function sessionCookieOptions(origin = config().APP_URL, maxAgeSeconds = config().SESSION_HOURS * 3600) {
   return {
     httpOnly: true,
-    secure: config().APP_URL.startsWith('https://'),
+    secure: origin.startsWith('https://'),
     sameSite: 'lax' as const,
     path: '/',
     maxAge: maxAgeSeconds,

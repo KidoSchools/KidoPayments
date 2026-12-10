@@ -143,22 +143,35 @@ describe('API routes', () => {
   });
 
   it('signs out by clearing the cookie', async () => {
-    const res = await signOutRoute();
+    const res = await signOutRoute(req('/api/auth/signout', { method: 'POST' }));
     expect(res.status).toBe(303);
     expect(res.headers.get('set-cookie')).toMatch(/kp_session=;/);
   });
 
   it('explains when Google sign-in is not set up', async () => {
     process.env.GOOGLE_CLIENT_ID = '';
-    const res = await googleStartRoute();
+    const res = await googleStartRoute(req('/api/auth/google'));
     expect(res.headers.get('location')).toBe(`${URL_BASE}/signin?status=not_configured`);
   });
 
   it('starts Google sign-in with a state cookie', async () => {
     process.env.GOOGLE_CLIENT_ID = 'cid';
     process.env.GOOGLE_CLIENT_SECRET = 'secret';
-    const res = await googleStartRoute();
+    const res = await googleStartRoute(req('/api/auth/google'));
     expect(res.headers.get('location')).toMatch(/^https:\/\/accounts\.google\.com\//);
     expect(res.headers.get('set-cookie')).toMatch(/kp_oauth=.+HttpOnly/i);
+  });
+
+  it('sends Google back to the approved address the person used, never a forged one', async () => {
+    process.env.GOOGLE_CLIENT_ID = 'cid';
+    process.env.GOOGLE_CLIENT_SECRET = 'secret';
+    process.env.ALLOWED_ORIGINS = 'https://kp.example.dev';
+    const backTo = async (host: string) => {
+      const r = new NextRequest(`${URL_BASE}/api/auth/google`, { headers: { host, 'x-forwarded-proto': 'https' } });
+      return new URL((await googleStartRoute(r)).headers.get('location')!).searchParams.get('redirect_uri');
+    };
+    expect(await backTo('kp.example.dev')).toBe('https://kp.example.dev/api/auth/callback/google');
+    expect(await backTo('evil.example')).toBe(`${URL_BASE}/api/auth/callback/google`);
+    process.env.ALLOWED_ORIGINS = '';
   });
 });
