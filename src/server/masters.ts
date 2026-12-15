@@ -26,6 +26,14 @@ export const categoryInput = z.object({
   name: z.string().trim().min(1, 'Enter a name.').max(100),
   zohoAccount: z.string().trim().max(100).default(''),
   description: z.string().trim().max(300, 'Keep the description under 300 characters.').default(''),
+  /** Other Zoho Books names for this category: a list, or text split on ";" or new lines. */
+  otherZohoNames: z
+    .preprocess(
+      (v) => (typeof v === 'string' ? v.split(/[;\n]/) : v),
+      z.array(z.string().trim().max(100, 'Keep each Zoho name under 100 characters.')).max(20, 'List up to 20 other Zoho names.'),
+    )
+    .transform((names) => [...new Set(names.filter(Boolean))])
+    .default([]),
   type: z.enum(CATEGORY_TYPES).default('operating'),
   status: z.enum(MASTER_STATUSES).default('active'),
 });
@@ -66,10 +74,11 @@ export interface ImportResult {
 }
 
 /**
- * Imports a CSV with headers code*, name*, type, status (plus zoho_account and description for categories).
+ * Imports a CSV or Excel file with headers code*, name*, type, status (plus zoho_account, other_zoho_names
+ * and description for categories).
  * Rows are matched on code: new codes are added, existing ones updated. Nothing is saved if any row is invalid.
  */
-export async function importMastersCsv(actor: Actor, kind: Kind, csv: string): Promise<ImportResult> {
+export async function importMastersCsv(actor: Actor, kind: Kind, csv: string | Buffer): Promise<ImportResult> {
   if (!canManageMasters(actor)) throw forbidden();
   const { columns, rows: csvRows } = readCsv(csv, { required: ['code', 'name'], maxRows: 2000 });
   // Optional columns left out of the file keep what's already saved (new rows get the defaults).
@@ -77,7 +86,7 @@ export async function importMastersCsv(actor: Actor, kind: Kind, csv: string): P
   const untouched = [
     ...keep('type', 'type'),
     ...keep('status', 'status'),
-    ...(kind === 'category' ? [...keep('zohoAccount', 'zoho_account', 'zoho_books_account'), ...keep('description', 'description', 'what_goes_here')] : []),
+    ...(kind === 'category' ? [...keep('zohoAccount', 'zoho_account', 'zoho_books_account'), ...keep('description', 'description', 'what_goes_here'), ...keep('otherZohoNames', 'other_zoho_names', 'zoho_aliases')] : []),
   ];
 
   const schema = kind === 'centre' ? centreInput : categoryInput;
@@ -90,7 +99,7 @@ export async function importMastersCsv(actor: Actor, kind: Kind, csv: string): P
       name: raw.name,
       type: normaliseType(kind, raw.type),
       status: raw.status?.trim() ? raw.status.trim().toLowerCase() : undefined,
-      ...(kind === 'category' ? { zohoAccount: cell(raw, 'zoho_account', 'zoho_books_account'), description: cell(raw, 'description', 'what_goes_here') } : {}),
+      ...(kind === 'category' ? { zohoAccount: cell(raw, 'zoho_account', 'zoho_books_account'), description: cell(raw, 'description', 'what_goes_here'), otherZohoNames: cell(raw, 'other_zoho_names', 'zoho_aliases') } : {}),
     };
     const result = schema.safeParse(candidate);
     if (!result.success) {

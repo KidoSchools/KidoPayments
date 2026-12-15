@@ -18,5 +18,5 @@ export const PUT = api<{ kind: string; id: string }>(async ({ req, actor, params
 export const POST = api<{ kind: string; id: string }>(async ({ req, actor, params }) => {
   if (params.id !== 'import') throw notFound();
   const { file } = await formFile(req);
-  return importMastersCsv(actor, kindOf(params.kind), file.data.toString('utf8'));
+  return importMastersCsv(actor, kindOf(params.kind), file.data);
 });

@@ -15,6 +15,7 @@ export interface MasterJson {
   status: 'active' | 'archived';
   zohoAccount?: string;
   description?: string;
+  otherZohoNames?: string[];
 }
 
 type Kind = 'centres' | 'categories';
@@ -34,7 +35,7 @@ const TYPES: Record<Kind, { value: string; label: string }[]> = {
 const TEMPLATE: Record<Kind, string> = {
   centres: 'code,name,type,status\nKRC-01,Koramangala,centre,active\n',
   categories:
-    'code,name,zoho_account,description,type,status\nRM,Repairs and maintenance,Repairs and Maintenance,"AC servicing, plumbing, electrical repairs, painting",operating,active\n',
+    'code,name,zoho_account,other_zoho_names,description,type,status\nRM,Repairs and maintenance,Repairs & Maintenance,Facility Management & repairs; Repairs and Maintenance,"AC servicing, plumbing, electrical repairs, painting",operating,active\n',
 };
 
 export function MastersAdmin({ kind, items }: { kind: Kind; items: MasterJson[] }) {
@@ -84,7 +85,7 @@ export function MastersAdmin({ kind, items }: { kind: Kind; items: MasterJson[] 
           <input
             ref={fileRef}
             type="file"
-            accept=".csv,text/csv"
+            accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             hidden
             onChange={(e) => {
               const f = e.target.files?.[0];
@@ -155,7 +156,12 @@ export function MastersAdmin({ kind, items }: { kind: Kind; items: MasterJson[] 
                     {i.name}
                     {kind === 'categories' && i.description && <div className="small muted">{i.description}</div>}
                   </td>
-                  {kind === 'categories' && <td data-label="Zoho account">{i.zohoAccount || '—'}</td>}
+                  {kind === 'categories' && (
+                    <td data-label="Zoho account">
+                      {i.zohoAccount || '—'}
+                      {(i.otherZohoNames ?? []).length > 0 && <div className="small muted">Also: {i.otherZohoNames!.join('; ')}</div>}
+                    </td>
+                  )}
                   <td data-label="Type">{typeLabel.get(i.type) ?? i.type}</td>
                   <td data-label="Status">
                     <span className={`pill ${i.status === 'active' ? 'pill-ok' : 'pill-draft'}`}>{i.status === 'active' ? 'Active' : 'Archived'}</span>
@@ -184,6 +190,7 @@ function MasterDialog({ kind, item, onClose }: { kind: Kind; item: MasterJson | 
   const [type, setType] = useState(item?.type ?? TYPES[kind][0].value);
   const [zoho, setZoho] = useState(item?.zohoAccount ?? '');
   const [description, setDescription] = useState(item?.description ?? '');
+  const [otherNames, setOtherNames] = useState((item?.otherZohoNames ?? []).join('\n'));
   const [status, setStatus] = useState(item?.status ?? 'active');
   const [fields, setFields] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
@@ -193,7 +200,7 @@ function MasterDialog({ kind, item, onClose }: { kind: Kind; item: MasterJson | 
     setError('');
     setFields({});
     try {
-      const json = { code, name, type, status, ...(kind === 'categories' ? { zohoAccount: zoho, description } : {}) };
+      const json = { code, name, type, status, ...(kind === 'categories' ? { zohoAccount: zoho, description, otherZohoNames: otherNames } : {}) };
       if (item) await apiFetch(`/api/masters/${kind}/${item._id}`, { method: 'PUT', json });
       else await apiFetch(`/api/masters/${kind}`, { json });
       toast({ text: `Saved ${code.toUpperCase()}` });
@@ -247,6 +254,16 @@ function MasterDialog({ kind, item, onClose }: { kind: Kind; item: MasterJson | 
           <label htmlFor="m-zoho">Zoho Books account</label>
           <input id="m-zoho" className="input" value={zoho} onChange={(e) => setZoho(e.target.value)} />
           <span className="field-hint">The account this category posts to in Zoho Books.</span>
+        </div>
+      )}
+      {kind === 'categories' && (
+        <div className="field">
+          <label htmlFor="m-zoho-other">
+            Other Zoho Books names <span className="optional">(optional)</span>
+          </label>
+          <textarea id="m-zoho-other" className="textarea" rows={2} value={otherNames} onChange={(e) => setOtherNames(e.target.value)} aria-invalid={Boolean(fields.otherZohoNames)} />
+          <span className="field-hint">One per line: the same account’s name in the other company’s books, or older names. Past bills booked to these count as this category.</span>
+          {fields.otherZohoNames && <span className="field-error">{fields.otherZohoNames}</span>}
         </div>
       )}
       {kind === 'categories' && (

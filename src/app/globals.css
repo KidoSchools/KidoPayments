@@ -75,11 +75,8 @@ textarea {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   color: #fff;
-  /* Measured from the design mockup: navy on the left fading to near-black on the right,
-     a touch lighter at the top-left corner. */
-  background:
-    radial-gradient(55% 45% at 0% 0%, rgba(38, 68, 102, 0.55) 0%, rgba(38, 68, 102, 0) 100%),
-    linear-gradient(90deg, #16375a 0%, #133558 18%, #133558 30%, #113356 44%, #0f3053 53%, #0d2e4f 63%, #0a2844 76%, #022038 90%, #011b32 100%);
+  /* The design's navy backdrop (slightly lighter top-left); the colour shows while it loads. */
+  background: #0e2f53 url('/brand/signin-bg.webp') center / cover no-repeat;
 }
 .signin-hero {
   padding: 56px 0 0 54px;
@@ -116,14 +113,10 @@ textarea {
 }
 .signin-art {
   display: block;
-  width: min(680px, 100%);
+  width: min(720px, 100%);
   height: auto;
-  margin: auto 0 0 -54px;
-  /* Fade the photo's edges into the page so there is no visible box. */
-  -webkit-mask-image: linear-gradient(to right, #000 62%, transparent 98%), linear-gradient(to bottom, transparent 0%, #000 22%, #000 82%, transparent 100%);
-  -webkit-mask-composite: source-in;
-  mask-image: linear-gradient(to right, #000 62%, transparent 98%), linear-gradient(to bottom, transparent 0%, #000 22%, #000 82%, transparent 100%);
-  mask-composite: intersect;
+  /* Transparent cut-out: the hand runs off the left edge of the page. */
+  margin: auto 0 48px -54px;
 }
 .signin-panel {
   padding: 56px 70px 56px 32px;
@@ -250,8 +243,8 @@ textarea {
   }
   .signin-art {
     order: 3;
-    width: min(440px, 100%);
-    margin: 0 0 0 -24px;
+    width: min(460px, 100%);
+    margin: 0 0 8px -20px;
   }
   .signin-panel {
     padding: 8px 20px 40px;

@@ -38,4 +38,18 @@ export async function formFile(req: Request, field = 'file') {
   return { form, file: { name: file.name, data: Buffer.from(await file.arrayBuffer()) } };
 }
 
+/** Every file uploaded under one form field (for multi-file inputs). */
+export async function formFiles(req: Request, field = 'file', max = 10) {
+  let form: FormData;
+  try {
+    form = await req.formData();
+  } catch {
+    throw badRequest('Send the files as a form upload.');
+  }
+  const files = form.getAll(field).filter((f): f is File => f instanceof File);
+  if (files.length === 0) throw badRequest('Choose a file to upload.');
+  if (files.length > max) throw badRequest(`Upload up to ${max} files at a time.`);
+  return Promise.all(files.map(async (f) => ({ name: f.name, data: Buffer.from(await f.arrayBuffer()) })));
+}
+
 export const query = (req: NextRequest) => Object.fromEntries(req.nextUrl.searchParams.entries());

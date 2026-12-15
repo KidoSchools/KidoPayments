@@ -219,7 +219,7 @@ const ENTITY_ALIASES: Record<string, (typeof ENTITY_TYPES)[number]> = {
  * verified vendor whose bank details change goes back for verification. Nothing is saved
  * if any row has a problem.
  */
-export async function importVendorsCsv(actor: Actor, csv: string): Promise<VendorImportResult> {
+export async function importVendorsCsv(actor: Actor, csv: string | Buffer): Promise<VendorImportResult> {
   if (!canVerifyVendors(actor)) throw forbidden();
   const { rows } = readCsv(csv, { required: ['legal_name'], maxRows: 5000 });
   const existing = await Vendor.find({}).lean();

@@ -44,7 +44,7 @@ export default async function SignInPage({ searchParams }: { searchParams: Promi
           on time
         </h1>
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img className="signin-art" src="/brand/signin-abacus.jpg" alt="" width={680} height={520} />
+        <img className="signin-art" src="/brand/signin-abacus.webp" alt="" width={680} height={400} />
       </section>
 
       <section className="signin-panel">

@@ -29,6 +29,7 @@ interface Overview {
 interface PastBillsResult {
   total: number;
   ready: number;
+  bills: number;
   errors: RowError[];
   errorCount: number;
   unmatchedCategories: { value: string; count: number }[];
@@ -109,22 +110,22 @@ function PastBills({ imported }: { imported: number }) {
   const router = useRouter();
   const toast = useToast();
   const fileRef = useRef<HTMLInputElement>(null);
-  const [file, setFile] = useState<File | null>(null);
+  const [chosen, setChosen] = useState<File[]>([]);
   const [check, setCheck] = useState<PastBillsResult | null>(null);
   const [busy, setBusy] = useState<'check' | 'save' | null>(null);
   const [error, setError] = useState('');
 
-  const send = async (f: File, save: boolean) => {
+  const send = async (files: File[], save: boolean) => {
     setBusy(save ? 'save' : 'check');
     setError('');
     try {
       const form = new FormData();
-      form.append('file', f);
+      for (const f of files) form.append('file', f);
       const res = await apiFetch<PastBillsResult>(`/api/learning/past-bills${save ? '?save=1' : ''}`, { body: form });
       if (save) {
         toast({ text: `Imported ${n(res.imported ?? 0)} past bills` });
         setCheck(null);
-        setFile(null);
+        setChosen([]);
         router.refresh();
       } else {
         setCheck(res);
@@ -142,40 +143,41 @@ function PastBills({ imported }: { imported: number }) {
         Past Bills
       </h2>
       <p className="small" style={{ margin: 0 }}>
-        Upload a CSV of past bills with the category each was booked to. Required: <strong>vendor_name</strong> and <strong>category</strong> (the
-        category’s code, name or Zoho account). Also useful: gstin, bill_date (DD/MM/YYYY), amount, description (a rough description is fine) and
-        cost_centre. The file is checked first; nothing is saved until you confirm.{' '}
+        Upload a <strong>Zoho Books Bills export</strong> (Excel or CSV, as it comes; choose several files at once to import them together, e.g. one per company), or your own CSV of past bills. Your own file needs{' '}
+        <strong>vendor_name</strong> and <strong>category</strong> (a category’s code, name or Zoho name); gstin, bill_date, amount and a rough
+        description help. The file is checked first; nothing is saved until you confirm.{' '}
         <a href={csvDataUrl(PAST_BILLS_TEMPLATE)} download="past-bills-template.csv">
           Download the template
         </a>
       </p>
-      {imported > 0 && <p className="small muted" style={{ margin: 0 }}>Importing again replaces the {n(imported)} past bills imported before.</p>}
+      {imported > 0 && <p className="small muted" style={{ margin: 0 }}>Importing again replaces the {n(imported)} past bills imported before, so include every file each time.</p>}
       <div className="row">
         <button type="button" className="btn btn-secondary" disabled={busy !== null} onClick={() => fileRef.current?.click()}>
-          <Icon name="upload" size={18} /> {busy === 'check' ? 'Checking…' : 'Choose CSV file'}
+          <Icon name="upload" size={18} /> {busy === 'check' ? 'Checking…' : 'Choose files'}
         </button>
         <input
           ref={fileRef}
           type="file"
-          accept=".csv,text/csv"
+          accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          multiple
           hidden
           onChange={(e) => {
-            const f = e.target.files?.[0];
+            const files = [...(e.target.files ?? [])];
             e.target.value = '';
-            if (!f) return;
-            setFile(f);
+            if (files.length === 0) return;
+            setChosen(files);
             setCheck(null);
-            void send(f, false);
+            void send(files, false);
           }}
         />
-        {file && <span className="small muted">{file.name}</span>}
+        {chosen.length > 0 && <span className="small muted">{chosen.map((f) => f.name).join(', ')}</span>}
       </div>
       {error && (
         <div className="notice notice-warn" role="alert">
           {error}
         </div>
       )}
-      {check && file && (
+      {check && chosen.length > 0 && (
         <div className="stack">
           <dl className="stat-list">
             <div>
@@ -183,8 +185,12 @@ function PastBills({ imported }: { imported: number }) {
               <dd>{n(check.total)}</dd>
             </div>
             <div>
-              <dt>Ready to import</dt>
+              <dt>Rows ready</dt>
               <dd>{n(check.ready)}</dd>
+            </div>
+            <div>
+              <dt>Bills to learn from</dt>
+              <dd>{n(check.bills)}</dd>
             </div>
             <div>
               <dt>Different vendors</dt>
@@ -199,9 +205,10 @@ function PastBills({ imported }: { imported: number }) {
             <div className="notice notice-warn">
               <Icon name="alert" size={18} />
               <span>
-                These categories in the file match no active category. Add them in Cost categories (or fix the file), then check again:
+                These names in the file match no active category. Add them to a category in Cost categories (as its Zoho account or one of its other Zoho
+                names), then check again. Rows that aren’t costs, such as prepaid or intercompany accounts, can simply be left out.
                 <ul style={{ margin: '6px 0 0' }}>
-                  {check.unmatchedCategories.slice(0, 15).map((u) => (
+                  {check.unmatchedCategories.slice(0, 60).map((u) => (
                     <li key={u.value}>
                       “{u.value}”: {n(u.count)} {u.count === 1 ? 'row' : 'rows'}
                     </li>
@@ -212,10 +219,10 @@ function PastBills({ imported }: { imported: number }) {
           )}
           <ImportErrors errors={check.errors} total={check.errorCount} title="Rows that will be left out:" />
           <div className="row">
-            <button type="button" className="btn btn-primary" disabled={busy !== null || check.ready === 0} onClick={() => void send(file, true)}>
-              {busy === 'save' ? 'Importing…' : `Import ${n(check.ready)} past bills`}
+            <button type="button" className="btn btn-primary" disabled={busy !== null || check.bills === 0} onClick={() => void send(chosen, true)}>
+              {busy === 'save' ? 'Importing…' : `Import ${n(check.bills)} past bills`}
             </button>
-            <button type="button" className="btn btn-secondary" disabled={busy !== null} onClick={() => void send(file, false)}>
+            <button type="button" className="btn btn-secondary" disabled={busy !== null} onClick={() => void send(chosen, false)}>
               Check again
             </button>
           </div>

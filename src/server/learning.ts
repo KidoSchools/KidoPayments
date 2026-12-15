@@ -5,9 +5,10 @@ import type { Confidence } from '@/domain/types';
 import { vendorNameKey } from '@/domain/vendorName';
 import { cell, readCsv } from '@/lib/csv';
 import { parseDate } from '@/lib/dates';
-import { forbidden } from '@/lib/errors';
+import { badRequest, forbidden } from '@/lib/errors';
 import { logError } from '@/lib/log';
 import { toPaise } from '@/lib/money';
+import { excelDate } from '@/lib/xlsx';
 import { Bill } from '@/models/Bill';
 import { CategoryExample } from '@/models/CategoryExample';
 import { toId, type Id } from '@/models/common';
@@ -224,13 +225,15 @@ export async function learnFromEarlierPaidBills(actor: Actor): Promise<number> {
 /* Importing past bills                                                */
 /* ------------------------------------------------------------------ */
 
-const MAX_PAST_BILLS = 20_000;
+const MAX_PAST_BILLS = 50_000;
 
 export interface PastBillsResult {
   /** Data rows in the file. */
   total: number;
   /** Rows that are fine. */
   ready: number;
+  /** Bills (examples) the good rows make: a Zoho export's lines are merged per bill and category. */
+  bills: number;
   /** Rows that will be (or were) left out, with why. First 200 only. */
   errors: { row: number; message: string }[];
   errorCount: number;
@@ -238,65 +241,110 @@ export interface PastBillsResult {
   unmatchedCategories: { value: string; count: number }[];
   /** Different vendors among the good rows. */
   vendors: number;
-  /** Set when the import was saved. */
+  /** Set when the import was saved: how many bills. */
   imported: number | null;
 }
 
-const lookupKey = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
+/** Category names compared loosely: case, "&" vs "and", spaces and punctuation don't matter. */
+export const categoryKey = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, '');
+const placeKey = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
+
+/** Zoho's "Being expense booked twds Printing visiting cards" → "Printing visiting cards". */
+export const cleanNote = (s: string) =>
+  s
+    .replace(/^\s*being\s+(?:an?\s+)?(?:expenses?\s+)?(?:booked|paid|payment\s+made)\s+(?:twds\.?|towards|for|to)?\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 
 /**
- * Reads a spreadsheet of past bills and their cost categories. With `save`, replaces any
- * earlier import with the good rows; without, only checks the file. Category can be the
- * category's code, name or Zoho account; cost centre its code or name.
+ * Reads past bills and their cost categories: a CSV or Excel file, including a Zoho Books
+ * "Bills" export as it comes (one row per line item; the Account column is the category).
+ * With `save`, replaces any earlier import; without, only checks the file. The category
+ * can be a category's code, name, Zoho account or one of its other Zoho names.
  */
-export async function importPastBills(actor: Actor, csv: string, opts: { save: boolean }): Promise<PastBillsResult> {
+export async function importPastBills(
+  actor: Actor,
+  input: string | Buffer | { name: string; data: string | Buffer }[],
+  opts: { save: boolean },
+): Promise<PastBillsResult> {
   assertAdmin(actor);
-  const { rows } = readCsv(csv, { required: ['vendor_name', 'category'], maxRows: MAX_PAST_BILLS });
-  const categories = await CostCategory.find({ status: 'active' }).select('code name zohoAccount').lean();
+  const files = Array.isArray(input) ? input : [{ name: '', data: input }];
+  const tables = files.map((f) => {
+    const label = files.length > 1 ? `${f.name}: ` : '';
+    try {
+      const t = readCsv(f.data, { required: ['vendor_name'], maxRows: MAX_PAST_BILLS });
+      const categoryCols = ['category', 'cost_category', 'account'].filter((c) => t.columns.includes(c));
+      if (categoryCols.length === 0) throw badRequest('The file needs a “category” column (or “Account”, as in a Zoho Books export).');
+      // A Zoho Books export has one row per line item; lines of the same bill are merged.
+      return { ...t, categoryCols, zoho: t.columns.includes('bill_id') && t.columns.includes('item_total'), label, fileNo: files.indexOf(f) };
+    } catch (err) {
+      if (err instanceof Error && label) err.message = `${label}${err.message}`;
+      throw err;
+    }
+  });
+  if (tables.reduce((n, t) => n + t.rows.length, 0) > MAX_PAST_BILLS) throw badRequest(`Import up to ${MAX_PAST_BILLS.toLocaleString('en-IN')} rows at a time.`);
+
+  const categories = await CostCategory.find({ status: 'active' }).select('code name zohoAccount otherZohoNames').lean();
   const catBy = new Map<string, Id>();
-  for (const c of categories) for (const k of [c.code, c.name, c.zohoAccount ?? '']) if (k) catBy.set(lookupKey(k), c._id);
+  for (const c of categories) for (const k of [c.code, c.name, c.zohoAccount ?? '', ...(c.otherZohoNames ?? [])]) if (k) catBy.set(categoryKey(k), c._id);
   const centres = await CostCentre.find({}).select('code name').lean();
   const centreBy = new Map<string, Id>();
-  for (const c of centres) for (const k of [c.code, c.name]) centreBy.set(lookupKey(k), c._id);
+  for (const c of centres) for (const k of [c.code, c.name]) centreBy.set(placeKey(k), c._id);
 
   const errors: PastBillsResult['errors'] = [];
   const unmatched = new Map<string, number>();
-  const good: Record<string, unknown>[] = [];
+  const bills = new Map<string, Record<string, unknown> & { parts: Set<string> }>();
   const vendors = new Set<string>();
-  for (const { row, values } of rows) {
+  let ready = 0;
+  let total = 0;
+  for (const { rows, categoryCols, zoho, label, fileNo } of tables) for (const { row, values } of rows) {
+    total += 1;
     const problems: string[] = [];
     const vendorName = cell(values, 'vendor_name', 'vendor').slice(0, 200);
     if (!vendorName) problems.push('Vendor name is empty.');
-    const categoryText = cell(values, 'category', 'cost_category');
-    const categoryId = categoryText ? catBy.get(lookupKey(categoryText)) : undefined;
+    const categoryText = cell(values, ...categoryCols);
+    const categoryId = categoryText ? catBy.get(categoryKey(categoryText)) : undefined;
     if (!categoryText) problems.push('Category is empty.');
     else if (!categoryId) {
       problems.push(`No active category matches “${categoryText}”.`);
       unmatched.set(categoryText, (unmatched.get(categoryText) ?? 0) + 1);
     }
-    const gstin = cell(values, 'gstin', 'vendor_gstin').toUpperCase().replace(/\s+/g, '');
-    if (gstin && !GSTIN_RE.test(gstin)) problems.push(`“${gstin}” isn’t a valid GSTIN (leave it blank if unknown).`);
     const dateText = cell(values, 'bill_date', 'invoice_date', 'date');
-    const date = dateText ? parseDate(dateText) : null;
+    const date = dateText ? (excelDate(dateText) ?? parseDate(dateText)) : null;
     if (dateText && !date) problems.push(`Can’t read the date “${dateText}” (use DD/MM/YYYY).`);
-    const amountText = cell(values, 'amount', 'total', 'bill_amount');
+    const amountText = zoho ? cell(values, 'item_total') : cell(values, 'amount', 'total', 'bill_amount');
     const amount = amountText ? toPaise(amountText.replace(/[₹,\s]/g, '')) : null;
     if (amountText && amount == null) problems.push(`Can’t read the amount “${amountText}”.`);
-    const centreText = cell(values, 'cost_centre', 'cost_center', 'centre');
-    const costCentreId = centreText ? centreBy.get(lookupKey(centreText)) : undefined;
-    if (centreText && !costCentreId) problems.push(`No cost centre matches “${centreText}”.`);
-
     if (problems.length) {
-      errors.push({ row, message: problems.join(' ') });
+      errors.push({ row, message: label + problems.join(' ') });
       continue;
     }
+    ready += 1;
+    // Not needed for learning, so a GSTIN or cost centre that doesn't check out is simply left blank.
+    const gstinText = cell(values, 'gstin', 'vendor_gstin', 'gst_identification_number_gstin').toUpperCase().replace(/\s+/g, '');
+    const gstin = GSTIN_RE.test(gstinText) ? gstinText : '';
+    const centreText = cell(values, 'cost_centre', 'cost_center', 'centre', 'cf_cost_center');
+    const costCentreId = centreText ? centreBy.get(placeKey(centreText)) : undefined;
+    const part = cell(values, 'description', 'item_description', 'items', 'item_name', 'narration') || cleanNote(cell(values, 'vendor_notes', 'notes'));
     vendors.add(gstin || vendorNameKey(vendorName));
-    good.push({
+
+    const key = zoho ? `${cell(values, 'bill_id')}|${String(categoryId)}` : `${fileNo}:${row}`;
+    const bill = bills.get(key);
+    if (bill) {
+      if (part) bill.parts.add(part);
+      if (amount != null) bill.amount = ((bill.amount as number | null) ?? 0) + amount;
+      continue;
+    }
+    bills.set(key, {
       source: 'import',
       vendorName,
       vendorKey: vendorNameKey(vendorName),
       gstin,
-      description: cell(values, 'description', 'item_description', 'items', 'narration').slice(0, 300),
+      parts: new Set(part ? [part] : []),
       amount,
       // Undated rows count as a year old, so they never outweigh recent bills.
       date: date ?? new Date(Date.now() - 365 * DAY),
@@ -304,6 +352,7 @@ export async function importPastBills(actor: Actor, csv: string, opts: { save: b
       costCentreId,
     });
   }
+  const good = [...bills.values()].map(({ parts, ...b }) => ({ ...b, description: [...parts].join('; ').slice(0, 300) }));
 
   let imported: number | null = null;
   if (opts.save) {
@@ -313,8 +362,9 @@ export async function importPastBills(actor: Actor, csv: string, opts: { save: b
     await audit(actor, 'learning', null, 'imported', `Imported ${good.length} past bills for category learning${errors.length ? ` (${errors.length} rows left out)` : ''}`);
   }
   return {
-    total: rows.length,
-    ready: good.length,
+    total,
+    ready,
+    bills: good.length,
     errors: errors.slice(0, 200),
     errorCount: errors.length,
     unmatchedCategories: [...unmatched.entries()].sort((a, b) => b[1] - a[1]).map(([value, count]) => ({ value, count })),

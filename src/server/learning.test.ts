@@ -4,7 +4,7 @@ import { resetTestDb, startTestDb, stopTestDb } from '../../tests/db';
 import { actorOf, makeCategory, makeCentre, makeTeam, makeUser } from '../../tests/factories';
 import type { Actor } from './context';
 import { normaliseBillReading, setGenerate, type BillReading } from './extraction';
-import { checkAccuracy, importPastBills, learnFromEarlierPaidBills, learnFromPaidBill, learningOverview, suggestForBill } from './learning';
+import { categoryKey, checkAccuracy, cleanNote, importPastBills, learnFromEarlierPaidBills, learnFromPaidBill, learningOverview, suggestForBill } from './learning';
 
 const reading = (over: Record<string, { value: string; confidence: string }> = {}): BillReading => normaliseBillReading(over);
 
@@ -41,10 +41,11 @@ describe('category learning', () => {
         'Mystery,,32/13/2025,abc,,Stationery,Nowhere\n' +
         'Other,,,,,Stationery,\n';
       const check = await importPastBills(admin, csv, { save: false });
-      expect(check).toMatchObject({ total: 6, ready: 3, errorCount: 3, vendors: 3, imported: null });
+      expect(check).toMatchObject({ total: 6, ready: 3, bills: 3, errorCount: 3, vendors: 3, imported: null });
       expect(check.unmatchedCategories).toEqual([{ value: 'Stationery', count: 2 }]);
       expect(check.errors[0]).toEqual({ row: 5, message: 'Vendor name is empty.' });
-      expect(check.errors[1].message).toMatch(/Stationery.*date.*amount.*cost centre/s);
+      expect(check.errors[1].message).toMatch(/Stationery.*date.*amount/s);
+      expect(check.errors[1].message).not.toMatch(/cost centre/);
       expect(await CategoryExample.countDocuments()).toBe(0);
 
       const saved = await importPastBills(admin, csv, { save: true });
@@ -65,7 +66,56 @@ describe('category learning', () => {
 
     it('is for admins, and needs vendor and category columns', async () => {
       await expect(importPastBills(actorOf(await makeUser(['finance'])), 'vendor_name,category\nA,HK', { save: false })).rejects.toThrow(/access/);
-      await expect(importPastBills(admin, 'vendor,amount\nA,1', { save: false })).rejects.toThrow(/vendor_name.*category/);
+      await expect(importPastBills(admin, 'vendor,amount\nA,1', { save: false })).rejects.toThrow(/vendor_name/);
+      await expect(importPastBills(admin, 'vendor_name,amount\nA,1', { save: false })).rejects.toThrow(/category.*Account/);
+    });
+  });
+
+  describe('importing a Zoho Books bills export', () => {
+    const zohoCsv = (rows: string[]) =>
+      'Bill Date,Bill ID,Vendor Name,Vendor Notes,Account,Description,Item Total,Total,GST Identification Number (GSTIN),CF.Cost Center\n' + rows.join('\n');
+
+    it('merges each bill’s lines per category, reads Excel dates and uses the notes when there is no description', async () => {
+      await (await import('@/models/Masters')).CostCategory.updateOne({ code: 'HK' }, { zohoAccount: 'House Keeping Charges', otherZohoNames: ['Housekeeping Exp'] });
+      const r = await importPastBills(
+        admin,
+        zohoCsv([
+          '46114,B1,Clean Co,Being expense booked twds Floor cleaner and mops,House Keeping Charges,,100,354,29ABCDE1234F1Z5,Nowhere',
+          '46114,B1,Clean Co,Being expense booked twds Floor cleaner and mops,House Keeping Charges,Mops,200,354,29ABCDE1234F1Z5,',
+          '46114,B1,Clean Co,Being expense booked twds Floor cleaner and mops,Repairs & Maintenance,Tap fix,54,354,BADGSTIN,',
+          '46120,B2,Clean Co,Being Paid housekeeping for May,HOUSEKEEPING EXP,,500,500,,',
+        ]),
+        { save: true },
+      );
+      expect(r).toMatchObject({ total: 4, ready: 4, bills: 3, errorCount: 0, imported: 3 });
+      const b1 = await CategoryExample.findOne({ categoryId: cats[0]._id, amount: 300_00 }).lean();
+      expect(b1).toMatchObject({ description: 'Floor cleaner and mops; Mops', gstin: '29ABCDE1234F1Z5' });
+      expect(b1?.date.toISOString().slice(0, 10)).toBe('2026-04-02');
+      expect(await CategoryExample.findOne({ categoryId: cats[1]._id }).lean()).toMatchObject({ amount: 54_00, description: 'Tap fix', gstin: '' });
+      expect(await CategoryExample.findOne({ amount: 500_00 }).lean()).toMatchObject({ description: 'housekeeping for May', categoryId: cats[0]._id });
+    });
+
+    it('imports several files together, naming the file in problems', async () => {
+      const r = await importPastBills(
+        admin,
+        [
+          { name: 'Kido.csv', data: zohoCsv(['46114,B1,A,,Rent,,100,100,,']) },
+          { name: 'Amelio.csv', data: zohoCsv(['46114,B1,B,,Housekeeping,,100,100,,', '46114,B2,C,,Food,,100,100,,']) },
+        ],
+        { save: true },
+      );
+      expect(r).toMatchObject({ total: 3, bills: 2, imported: 2 });
+      expect(r.errors).toEqual([{ row: 2, message: 'Kido.csv: No active category matches “Rent”.' }]);
+      await expect(importPastBills(admin, [{ name: 'x.csv', data: 'vendor_name,amount\nA,1' }, { name: 'y.csv', data: 'a\n1' }], { save: false })).rejects.toThrow(
+        /^x\.csv: The file needs a “category” column/,
+      );
+    });
+
+    it('cleans Zoho’s “Being expense booked towards …” notes', () => {
+      expect(cleanNote('Being expense booked twds Printing Visiting Cards')).toBe('Printing Visiting Cards');
+      expect(cleanNote('Being Paid Marketing Management & SEO Services')).toBe('Marketing Management & SEO Services');
+      expect(cleanNote('  Rent for  April ')).toBe('Rent for April');
+      expect(categoryKey('Telephone & Internet Charges')).toBe(categoryKey('telephone and internet charges'));
     });
   });
 

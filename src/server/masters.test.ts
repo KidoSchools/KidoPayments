@@ -72,6 +72,13 @@ describe('masters service', () => {
     expect(added).toMatchObject({ type: 'operating', status: 'active', zohoAccount: '', description: '' });
   });
 
+  it('imports other Zoho names for a category, split on semicolons', async () => {
+    await importMastersCsv(admin, 'category', 'code,name,zoho_account,other_zoho_names\nTEL,Telephone,Telephone & Internet Charges,"Telephone and Internet Charges; Mobile ;"\n');
+    expect((await listMasters('category'))[0]).toMatchObject({ otherZohoNames: ['Telephone and Internet Charges', 'Mobile'] });
+    const saved = await saveMaster(admin, 'category', { code: 'X', name: 'X', otherZohoNames: 'A\nB\nA' });
+    expect(saved.otherZohoNames).toEqual(['A', 'B']);
+  });
+
   it('limits a category description to 300 characters', async () => {
     await expect(saveMaster(admin, 'category', { code: 'X', name: 'X', description: 'a'.repeat(301) })).rejects.toThrow(/300/);
   });

@@ -20,6 +20,8 @@ const costCategorySchema = new Schema(
     code: { type: String, required: true, unique: true, trim: true, uppercase: true },
     name: { type: String, required: true, trim: true },
     zohoAccount: { type: String, trim: true, default: '' },
+    /** Other names this category has in Zoho Books (another organisation's books, older names). */
+    otherZohoNames: { type: [String], default: [] },
     /** What belongs here, in a line, e.g. "AC servicing, plumbing, painting". Helps the category suggestion. */
     description: { type: String, trim: true, default: '' },
     type: { type: String, enum: CATEGORY_TYPES, default: 'operating' },
