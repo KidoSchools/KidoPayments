@@ -1,6 +1,6 @@
 import { crc32 } from 'node:zlib';
 import { deflateRawSync } from 'node:zlib';
-import { excelDate, isXlsx, readXlsx } from './xlsx';
+import { excelDate, excelSerial, isXlsx, readXlsx, writeXlsx } from './xlsx';
 
 /** Builds a minimal zip (some entries deflated, some stored) for tests. */
 function zip(files: Record<string, string>): Buffer {
@@ -72,5 +72,25 @@ describe('excelDate', () => {
     expect(excelDate('46114.5')?.toISOString().slice(0, 10)).toBe('2026-04-02');
     expect(excelDate('15/04/2025')).toBeNull();
     expect(excelDate('12500')).toBeNull();
+  });
+});
+
+describe('writeXlsx', () => {
+  it('writes a workbook the reader reads back, keeping text exactly', () => {
+    const day = new Date(Date.UTC(2026, 11, 7));
+    const file = writeXlsx([
+      ['N', 149319, day, 'R&D <Lab> "A"', '0712202601', null, '', 11],
+      ['second'],
+    ]);
+    expect(isXlsx(file)).toBe(true);
+    expect(readXlsx(file)).toEqual([
+      ['N', '149319', '46363', 'R&D <Lab> "A"', '0712202601', '', '', '11'],
+      ['second'],
+    ]);
+  });
+
+  it('gives dates their Excel day number', () => {
+    expect(excelSerial(new Date(Date.UTC(2026, 11, 7)))).toBe(46363);
+    expect(excelDate('46363')?.toISOString().slice(0, 10)).toBe('2026-12-07');
   });
 });

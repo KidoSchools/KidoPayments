@@ -68,3 +68,18 @@ export const TDS_SECTION_LABELS: Record<TdsSection, string> = {
   '194Q': '194Q · Purchase of goods',
   none: 'No TDS',
 };
+
+/** The two companies bills are billed to; each has its own Zoho Books organisation and bank account. */
+export const COMPANIES = ['kido', 'amelio'] as const;
+export type Company = (typeof COMPANIES)[number];
+
+export const COMPANY_LABELS: Record<Company, string> = {
+  kido: 'Kid-O Education',
+  amelio: 'Amelio Early Education',
+};
+
+/** Cost centre codes start with K (Kid-O) or A (Amelio). */
+export function companyOfCentreCode(code: string | null | undefined): Company | null {
+  const first = (code ?? '').trim().charAt(0).toUpperCase();
+  return first === 'K' ? 'kido' : first === 'A' ? 'amelio' : null;
+}

@@ -2,8 +2,10 @@ import { Bill } from '@/models/Bill';
 import { CategoryExample } from '@/models/CategoryExample';
 import { Vendor } from '@/models/Vendor';
 import { addDays, todayIST } from '@/lib/dates';
+import { excelSerial, readXlsx } from '@/lib/xlsx';
+import { CostCentre } from '@/models/Masters';
 import { resetTestDb, startTestDb, stopTestDb } from '../../tests/db';
-import { actorOf, makeTeam, makeUser, makeVendor } from '../../tests/factories';
+import { actorOf, makeCentre, makeTeam, makeUser, makeVendor } from '../../tests/factories';
 import type { Actor } from './context';
 import { setSender } from './notify';
 import { bankUploadFile, markPaid, matchBankConfirmation, paymentRunOverview, updatePayment } from './payments';
@@ -24,7 +26,16 @@ describe('payments service', () => {
     runDate = addDays(todayIST(), 3);
     vendorId = (await makeVendor({ bank: { holder: 'Sharma', account: '123456789012', ifsc: 'HDFC0001234' }, accountsEmail: 'acc@sharma.in' }))._id;
   });
-  afterEach(() => setSender(null));
+  const savedEnv = { ...process.env };
+  beforeEach(() => {
+    process.env.BANK_IFSC_PREFIX = 'UTIB';
+    process.env.BANK_KIDO_ACCOUNT = '920000000000001';
+    process.env.BANK_AMELIO_ACCOUNT = '924000000000002';
+  });
+  afterEach(() => {
+    setSender(null);
+    process.env = { ...savedEnv };
+  });
 
   async function approvedBill(number: string, over: Record<string, unknown> = {}) {
     return Bill.create({
@@ -39,6 +50,9 @@ describe('payments service', () => {
       categoryId: team.category._id,
       dueDate: addDays(todayIST(), 10),
       payment: { runDate, tdsSection: '194C', tdsRate: 2, tdsAmount: 678_00, net: 39_324_00 },
+      billedTo: 'amelio',
+      notes: 'Rent as per agreement',
+      invoiceDate: new Date(Date.UTC(2026, 10, 5)),
       ...over,
     });
   }
@@ -69,10 +83,14 @@ describe('payments service', () => {
 
   it('builds the bank file, schedules the bills, then marks them paid', async () => {
     const b = await approvedBill('KB-2026-0001');
-    const csv = await bankUploadFile(finance, runDate, [String(b._id)]);
-    expect(csv.split('\r\n')[0]).toBe('Payment Date,Beneficiary Name,Account Number,IFSC,Amount,Reference,Invoice No,Beneficiary Email');
-    expect(csv).toContain("'123456789012");
-    expect(csv).toContain('39324.00');
+    const file = await bankUploadFile(finance, runDate, [String(b._id)]);
+    const rows = readXlsx(file);
+    const d = runDate;
+    const day = `${String(d.getUTCDate()).padStart(2, '0')}${String(d.getUTCMonth() + 1).padStart(2, '0')}${d.getUTCFullYear()}`;
+    // No header row: the first row is the payment.
+    expect(rows).toEqual([
+      ['N', '39324', String(excelSerial(runDate)), 'Sharma', '123456789012', `Koramangala - Repairs for Nov 26 - Rent as per agreement`, '', '924000000000002', `${day}01`, 'HDFC0001234', '11'],
+    ]);
     expect((await Bill.findById(b._id))?.status).toBe('scheduled');
 
     const match = await matchBankConfirmation(finance, 'Reference,UTR,Status\nKB-2026-0001 Sharma,HDFCN52026110612345,Success\nKB-2026-9999,X1,Success\n');
@@ -86,6 +104,29 @@ describe('payments service', () => {
     expect(paid?.payment?.paidToAccount).toBe('9012');
     // The paid bill's final category is learned from.
     expect(await CategoryExample.findOne({ billId: b._id }).lean()).toMatchObject({ source: 'bill', categoryId: team.category._id, vendorKey: 'sharma' });
+  });
+
+  it('pays each bill from its company account and marks Axis vendors as within the bank', async () => {
+    const axis = await makeVendor({ bank: { holder: 'Axis Vendor', account: '  9170 1002 3456  ', ifsc: 'utib0000123' } });
+    const kidoCentre = await makeCentre({ code: 'K-26', name: 'Kido Corporate', type: 'head_office' });
+    const a = await approvedBill('KB-2026-0001', { billedTo: undefined, vendorId: axis._id, split: { method: 'single', rows: [{ costCentreId: kidoCentre._id, pct: 100, amount: 40_002_00 }] }, payment: { runDate, net: 39_324_49 } });
+    const b = await approvedBill('KB-2026-0002', { payment: { runDate, net: 10_000_50 } });
+    const rows = readXlsx(await bankUploadFile(finance, runDate, [String(b._id), String(a._id)]));
+    // Sorted by bill number; serials count up within the file.
+    expect(rows.map((r) => [r[0], r[1], r[4], r[5].split(' - ')[0], r[7], r[8].slice(-2), r[10]])).toEqual([
+      ['I', '39324', '917010023456', 'Corporate', '920000000000001', '01', '10'],
+      ['N', '10001', '123456789012', 'Koramangala', '924000000000002', '02', '11'],
+    ]);
+    expect(rows[0][9]).toBe('UTIB0000123');
+  });
+
+  it('explains when the company or its bank account is unknown', async () => {
+    const b = await approvedBill('KB-2026-0001', { billedTo: undefined });
+    await expect(bankUploadFile(finance, runDate, [String(b._id)])).rejects.toThrow(/Kid-O or Amelio/);
+    await CostCentre.updateOne({ _id: team.centre._id }, { code: 'A-01' });
+    process.env.BANK_AMELIO_ACCOUNT = '';
+    await expect(bankUploadFile(finance, runDate, [String(b._id)])).rejects.toThrow(/Amelio Early Education/);
+    expect((await Bill.findById(b._id))?.status).toBe('awaiting_finance');
   });
 
   it('refuses bills whose vendor is not ready, and paying unscheduled bills', async () => {

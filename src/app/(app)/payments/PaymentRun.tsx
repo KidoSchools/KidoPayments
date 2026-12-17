@@ -99,7 +99,7 @@ export function PaymentRun({
 
   const bankFile = () =>
     run(async () => {
-      await downloadPost('/api/payments/bank-file', { runDate: runDay, billIds: [...picked] }, `kido-payments-${runDay}.csv`);
+      await downloadPost('/api/payments/bank-file', { runDate: runDay, billIds: [...picked] }, `bank-payments-${runDay}.xlsx`);
       toast({ text: `Bank file downloaded for ${picked.size} ${picked.size === 1 ? 'bill' : 'bills'}. Upload it to the bank.` });
       setPicked(new Set());
       router.refresh();

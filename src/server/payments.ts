@@ -1,11 +1,13 @@
 import Papa from 'papaparse';
 import { z } from 'zod';
+import { bankFileRows, centreLabel, paymentDetail, type BankPayment } from '@/domain/bankFile';
 import { gstOf, netPayable, tdsAmount, type Amounts } from '@/domain/billMath';
 import { upcomingRunDates } from '@/domain/paymentRuns';
-import { TDS_SECTIONS } from '@/domain/types';
+import { COMPANY_LABELS, TDS_SECTIONS, companyOfCentreCode, type Company } from '@/domain/types';
+import { config } from '@/lib/config';
 import { isSameDay, startOfDay, toISODate, todayIST } from '@/lib/dates';
 import { badRequest, conflict, forbidden, notFound } from '@/lib/errors';
-import { toRupees } from '@/lib/money';
+import { writeXlsx } from '@/lib/xlsx';
 import { isValidId, toId } from '@/models/common';
 import { Bill } from '@/models/Bill';
 import { CostCategory, CostCentre } from '@/models/Masters';
@@ -172,24 +174,49 @@ export async function updatePayment(actor: Actor, billId: string, input: z.input
   return bill.toObject();
 }
 
-const BANK_COLUMNS = ['Payment Date', 'Beneficiary Name', 'Account Number', 'IFSC', 'Amount', 'Reference', 'Invoice No', 'Beneficiary Email'];
+/** The company a bill is paid from: who it is billed to, else the company of its main cost centre. */
+export function companyOfBill(
+  bill: { billedTo?: string | null; split?: { rows?: { costCentreId: unknown; amount?: number | null; pct?: number | null }[] } | null },
+  centreCodes: Map<string, string>,
+): Company | null {
+  if (bill.billedTo === 'kido' || bill.billedTo === 'amelio') return bill.billedTo;
+  const rows = [...(bill.split?.rows ?? [])].sort((x, y) => (y.amount ?? y.pct ?? 0) - (x.amount ?? x.pct ?? 0));
+  return companyOfCentreCode(centreCodes.get(String(rows[0]?.costCentreId)));
+}
 
 /**
- * Builds the bank upload file for the chosen bills and marks them scheduled.
- * Generic CSV for now; it will follow the bank's template once that is provided.
+ * Builds the Axis Bank upload file (.xlsx, no header row) for the chosen bills and marks them scheduled.
+ * Each bill is paid from the account of the company it is billed to.
  */
-export async function bankUploadFile(actor: Actor, runDate: Date, billIds: string[]) {
+export async function bankUploadFile(actor: Actor, runDate: Date, billIds: string[]): Promise<Buffer> {
   assertFinance(actor);
   if (billIds.length === 0) throw badRequest('Pick at least one bill.');
-  const bills = await Bill.find({ _id: { $in: billIds.filter(isValidId) }, status: { $in: ['awaiting_finance', 'scheduled'] } });
+  if (billIds.length > 99) throw badRequest('The bank file takes at most 99 payments. Split the run into two files.');
+  const bills = await Bill.find({ _id: { $in: billIds.filter(isValidId) }, status: { $in: ['awaiting_finance', 'scheduled'] } }).sort({ number: 1 });
   if (bills.length !== billIds.length) throw conflict('Some bills are no longer ready to pay. Refresh and try again.');
   const vendors = new Map((await Vendor.find({ _id: { $in: bills.map((b) => b.vendorId) } }).lean()).map((v) => [String(v._id), v]));
+  const centreIdsOf = (b: (typeof bills)[number]): unknown[] => (b.split?.rows ?? []).map((r: { costCentreId: unknown }) => r.costCentreId);
+  const centres = new Map((await CostCentre.find({ _id: { $in: bills.flatMap(centreIdsOf) } }).select('code name type').lean()).map((c) => [String(c._id), c]));
+  const cats = new Map((await CostCategory.find({ _id: { $in: bills.map((b) => b.categoryId).filter(Boolean) } }).select('name').lean()).map((c) => [String(c._id), c.name]));
+  const centreCodes = new Map([...centres].map(([id, c]) => [id, c.code]));
+  const c = config();
+  const settings = { ifscPrefix: c.BANK_IFSC_PREFIX, accounts: { kido: c.BANK_KIDO_ACCOUNT.trim(), amelio: c.BANK_AMELIO_ACCOUNT.trim() } };
 
-  const rows = bills.map((b) => {
+  const payments: BankPayment[] = bills.map((b) => {
     const v = vendors.get(String(b.vendorId));
     if (!v || v.status !== 'verified' || !v.bank?.account || !v.bank?.ifsc) throw conflict(`${b.number}: the vendor isn’t verified or has no bank details.`);
-    const net = b.payment?.net ?? netPayable(amountsOf(b.amounts), b.payment?.tdsAmount ?? 0);
-    return [toISODate(runDate), v.bank.holder || v.legalName, v.bank.account, v.bank.ifsc, toRupees(net).toFixed(2), b.number, b.invoiceNo ?? '', v.accountsEmail ?? ''];
+    const company = companyOfBill(b, centreCodes);
+    if (!company) throw conflict(`${b.number}: couldn’t tell whether it is billed to Kid-O or Amelio. Check its cost centre.`);
+    if (!settings.accounts[company]) throw conflict(`The bank account for ${COMPANY_LABELS[company]} isn’t set up. Ask your admin to add it to the app settings.`);
+    const billCentres = centreIdsOf(b).flatMap((id) => centres.get(String(id)) ?? []);
+    return {
+      company,
+      net: b.payment?.net ?? netPayable(amountsOf(b.amounts), b.payment?.tdsAmount ?? 0),
+      holder: v.bank.holder || v.legalName,
+      account: v.bank.account,
+      ifsc: v.bank.ifsc,
+      detail: paymentDetail({ centre: centreLabel(billCentres), category: cats.get(String(b.categoryId)) ?? '', invoiceDate: b.invoiceDate, note: b.notes, invoiceNo: b.invoiceNo }),
+    };
   });
 
   const now = new Date();
@@ -201,8 +228,7 @@ export async function bankUploadFile(actor: Actor, runDate: Date, billIds: strin
     await b.save();
   }
   await audit(actor, 'payment', null, 'bank_file', `Downloaded the bank file for ${bills.length} bills (run ${toISODate(runDate)})`);
-  // A leading apostrophe stops spreadsheets turning account numbers into scientific notation.
-  return Papa.unparse({ fields: BANK_COLUMNS, data: rows.map((r) => r.map((c, i) => (i === 2 ? `'${c}` : c))) });
+  return writeXlsx(bankFileRows(startOfDay(runDate), payments, settings), 'Payments');
 }
 
 /**

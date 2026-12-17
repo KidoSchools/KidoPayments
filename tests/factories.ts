@@ -8,7 +8,7 @@ import type { Actor } from '@/server/context';
 let n = 0;
 const uniq = () => `${Date.now().toString(36)}${(n++).toString(36)}`;
 
-export async function makeCentre(over: Partial<{ code: string; name: string; status: string }> = {}) {
+export async function makeCentre(over: Partial<{ code: string; name: string; status: string; type: string }> = {}) {
   return CostCentre.create({ code: over.code ?? `CC-${uniq()}`, name: over.name ?? 'Koramangala', ...over });
 }
 

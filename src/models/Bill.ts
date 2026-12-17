@@ -1,5 +1,5 @@
 import { Schema, type InferSchemaType } from 'mongoose';
-import { BILL_STATUSES, TDS_SECTIONS } from '@/domain/types';
+import { BILL_STATUSES, COMPANIES, TDS_SECTIONS } from '@/domain/types';
 import { modelFor, ObjectId, type Id } from './common';
 
 export const ENVELOPE_MODES = ['none', 'email', 'po'] as const;
@@ -48,6 +48,8 @@ const billSchema = new Schema(
     vendorId: { type: ObjectId, ref: 'Vendor', index: true },
     vendorName: { type: String, default: '' },
     gstin: { type: String, default: '', uppercase: true, trim: true },
+    /** The company the invoice is billed to (Kid-O or Amelio), read from the bill or chosen at upload. */
+    billedTo: { type: String, enum: COMPANIES },
     invoiceNo: { type: String, default: '', trim: true },
     invoiceDate: { type: Date },
     billDueDate: { type: Date },

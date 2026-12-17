@@ -18,7 +18,8 @@
         "test:watch": "vitest",
         "test:coverage": "vitest run --coverage",
         "sandbox": "node --env-file=.env.local --import tsx scripts/sandbox.ts",
-        "dev:sandbox": "node scripts/sandbox-dev.mjs"
+        "dev:sandbox": "node scripts/sandbox-dev.mjs",
+        "zoho:token": "node --env-file=.env.local scripts/zoho-token.mjs"
     },
     "dependencies": {
         "@google-cloud/storage": "^9.0.0",

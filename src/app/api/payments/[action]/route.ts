@@ -21,11 +21,11 @@ export const POST = api<{ action: string }>(async ({ req, actor, params }) => {
   switch (params.action) {
     case 'bank-file': {
       const { runDate, billIds } = await readJson(req, bankFileInput);
-      const csv = await bankUploadFile(actor, runDate, billIds);
-      return new Response(csv, {
+      const file = await bankUploadFile(actor, runDate, billIds);
+      return new Response(new Uint8Array(file), {
         headers: {
-          'Content-Type': 'text/csv; charset=utf-8',
-          'Content-Disposition': `attachment; filename="kido-payments-${toISODate(runDate)}.csv"`,
+          'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'Content-Disposition': `attachment; filename="bank-payments-${toISODate(runDate)}.xlsx"`,
           'Cache-Control': 'no-store',
         },
       });

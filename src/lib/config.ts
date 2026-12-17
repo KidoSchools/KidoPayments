@@ -35,6 +35,18 @@ const schema = z.object({
   SMTP_USER: z.string().optional(),
   SMTP_PASS: z.string().optional(),
   MAIL_FROM: z.string().default('Kido Payments <finance.india@kidoschools.in>'),
+  /** Paying bank: first four letters of its IFSC (UTIB is Axis), and each company's account number. */
+  BANK_IFSC_PREFIX: z.string().default('UTIB'),
+  BANK_KIDO_ACCOUNT: z.string().default(''),
+  BANK_AMELIO_ACCOUNT: z.string().default(''),
+  /** Zoho Books (India data centre). Each company has its own organisation. */
+  ZOHO_ACCOUNTS_URL: z.string().url().default('https://accounts.zoho.in'),
+  ZOHO_API_BASE: z.string().url().default('https://www.zohoapis.in/books/v3'),
+  ZOHO_CLIENT_ID: z.string().optional(),
+  ZOHO_CLIENT_SECRET: z.string().optional(),
+  ZOHO_REFRESH_TOKEN: z.string().optional(),
+  ZOHO_KIDO_ORG_ID: z.string().optional(),
+  ZOHO_AMELIO_ORG_ID: z.string().optional(),
 });
 
 export type AppConfig = z.infer<typeof schema>;
