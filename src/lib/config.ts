@@ -20,7 +20,7 @@ const schema = z.object({
   /** Comma-separated extra origins allowed to call the API (CORS). The app's own origin is always allowed. */
   ALLOWED_ORIGINS: z.string().default(''),
   GEMINI_API_KEY: z.string().optional(),
-  GEMINI_MODEL: z.string().default('gemini-2.5-flash'),
+  GEMINI_MODEL: z.string().default('gemini-3.5-flash'),
   /** Set to "true" to call Gemini through Vertex AI with the service account (Cloud Run). */
   GOOGLE_GENAI_USE_VERTEXAI: z.string().optional(),
   GOOGLE_CLOUD_PROJECT: z.string().optional(),

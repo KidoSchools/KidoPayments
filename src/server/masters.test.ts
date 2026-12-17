@@ -13,15 +13,24 @@ describe('masters service', () => {
     admin = actorOf(await makeUser(['admin']));
   });
 
-  it('adds and updates a cost centre, upper-casing the code', async () => {
-    const c = await saveMaster(admin, 'centre', { code: 'kor-01', name: 'Koramangala' });
-    expect(c.code).toBe('KOR-01');
-    const u = await saveMaster(admin, 'centre', { code: 'KOR-01', name: 'Koramangala East', status: 'archived' }, String(c._id));
-    expect(u.name).toBe('Koramangala East');
+  it('adds and updates a cost centre, taking the company from the code', async () => {
+    const c = await saveMaster(admin, 'centre', { code: 'k-01', name: 'ABB Bangalore' });
+    expect(c).toMatchObject({ code: 'K-01', company: 'kido', nameKey: 'abbbangalore' });
+    const u = await saveMaster(admin, 'centre', { code: 'K-01', name: 'ABB Bengaluru', status: 'archived' }, String(c._id));
+    expect(u).toMatchObject({ name: 'ABB Bengaluru', nameKey: 'abbbengaluru' });
     expect(await listMasters('centre', { activeOnly: true })).toHaveLength(0);
   });
 
-  it('refuses duplicate codes', async () => {
+  it('identifies cost centres by name, not code', async () => {
+    await saveMaster(admin, 'centre', { code: 'A-24', name: 'Wipro GE' });
+    // Another centre may reuse a code, or have none, but not a name.
+    await saveMaster(admin, 'centre', { code: 'A-24', name: 'Zoho Apricot' });
+    await saveMaster(admin, 'centre', { name: 'Navi Tech', company: 'Kid-O' });
+    await expect(saveMaster(admin, 'centre', { code: 'A-99', name: '  wipro  ge ' })).rejects.toThrow(/already a cost centre called Wipro GE/);
+    await expect(saveMaster(admin, 'centre', { name: 'Somewhere' })).rejects.toThrow(/Kid-O Education or Amelio Early Education/);
+  });
+
+  it('refuses duplicate category codes', async () => {
     await saveMaster(admin, 'category', { code: 'CAT-01', name: 'Rent' });
     await expect(saveMaster(admin, 'category', { code: 'cat-01', name: 'Other' })).rejects.toThrow(/already/);
   });
@@ -30,19 +39,25 @@ describe('masters service', () => {
     await expect(saveMaster(admin, 'centre', { code: 'bad code!', name: '' })).rejects.toThrow();
   });
 
-  it('imports centres from CSV, upserting by code', async () => {
-    await saveMaster(admin, 'centre', { code: 'HO', name: 'Old name' });
-    const csv = '﻿code*,name*,type,status\nHO,Head Office,Head office,Active\nBLR-R,Bangalore Region,Region,\nKOR,Koramangala,,archived\n';
+  it('imports centres matched on name, so codes can change', async () => {
+    await saveMaster(admin, 'centre', { code: 'A-24', name: 'Wipro GE' });
+    await saveMaster(admin, 'centre', { code: 'A-25', name: 'Amelio Corporate', type: 'head_office' });
+    const csv = '\uFEFFcode,name*,company,type,status\nA-24,Zoho Apricot,,,\nA-26,Wipro GE,,,\nA-27,AMELIO corporate,Amelio,Head office,Active\n,CUMI,Kid-O,,archived\n';
     const r = await importMastersCsv(admin, 'centre', csv);
-    expect(r).toEqual({ added: 2, updated: 1, errors: [] });
-    const ho = await CostCentre.findOne({ code: 'HO' }).lean();
-    expect(ho).toMatchObject({ name: 'Head Office', type: 'head_office' });
-    expect((await CostCentre.findOne({ code: 'KOR' }).lean())?.status).toBe('archived');
+    expect(r).toEqual({ added: 2, updated: 2, errors: [] });
+    const byName = Object.fromEntries((await CostCentre.find({}).lean()).map((c) => [c.name, [c.code, c.company, c.type, c.status]]));
+    expect(byName).toEqual({
+      'Zoho Apricot': ['A-24', 'amelio', 'centre', 'active'],
+      'Wipro GE': ['A-26', 'amelio', 'centre', 'active'],
+      'AMELIO corporate': ['A-27', 'amelio', 'head_office', 'active'],
+      CUMI: ['', 'kido', 'centre', 'archived'],
+    });
   });
 
   it('saves nothing when any row is invalid', async () => {
-    const r = await importMastersCsv(admin, 'centre', 'code,name\nA,One\n,Missing code\nA,Dup\n');
-    expect(r.errors.map((e) => e.row)).toEqual([3, 4]);
+    const r = await importMastersCsv(admin, 'centre', 'code,name\nK-1,One\nK-2,\nK-3,one\nX-4,Four\n');
+    expect(r.errors.map((e) => e.row)).toEqual([3, 4, 5]);
+    expect(r.errors[1].message).toMatch(/One appears more than once|one appears more than once/);
     expect(await CostCentre.countDocuments()).toBe(0);
   });
 

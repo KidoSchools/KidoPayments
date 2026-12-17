@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { bankFileRows, centreLabel, paymentDetail, type BankPayment } from '@/domain/bankFile';
 import { gstOf, netPayable, tdsAmount, type Amounts } from '@/domain/billMath';
 import { upcomingRunDates } from '@/domain/paymentRuns';
-import { COMPANY_LABELS, TDS_SECTIONS, companyOfCentreCode, type Company } from '@/domain/types';
+import { COMPANIES, COMPANY_LABELS, TDS_SECTIONS, type Company } from '@/domain/types';
 import { config } from '@/lib/config';
 import { isSameDay, startOfDay, toISODate, todayIST } from '@/lib/dates';
 import { badRequest, conflict, forbidden, notFound } from '@/lib/errors';
@@ -31,11 +31,12 @@ const amountsOf = (a: Partial<Record<keyof Amounts, number | null>> | null | und
   total: a?.total ?? 0,
 });
 
-export type NotReadyReason = 'vendor_not_verified' | 'bank_missing' | 'vendor_blocked';
+export type NotReadyReason = 'vendor_not_verified' | 'bank_missing' | 'vendor_blocked' | 'billed_to_missing';
 export const NOT_READY_TEXT: Record<NotReadyReason, string> = {
   vendor_not_verified: 'Vendor not verified',
   bank_missing: 'Bank details missing',
   vendor_blocked: 'Vendor blocked',
+  billed_to_missing: 'Billed To not set',
 };
 
 export interface RunRow {
@@ -60,6 +61,7 @@ export interface RunRow {
   utr: string;
   runDate: Date | null;
   notReady: NotReadyReason | null;
+  billedTo: Company | null;
 }
 
 /** Bills approved for payment, grouped by run date, for the Finance payment run page. */
@@ -68,7 +70,7 @@ export async function paymentRunOverview(actor: Actor, runDateInput?: string | D
   const settings = await getSettings();
   const today = todayIST();
   const bills = await Bill.find({ status: { $in: ['awaiting_finance', 'scheduled'] } })
-    .select('number status urgent vendorId vendorName split amounts categoryId categoryChangedByName dueDate payment')
+    .select('number status urgent vendorId vendorName billedTo split amounts categoryId categoryChangedByName dueDate payment')
     .sort({ urgent: -1, dueDate: 1 })
     .lean();
 
@@ -81,7 +83,7 @@ export async function paymentRunOverview(actor: Actor, runDateInput?: string | D
   const rows: RunRow[] = bills.map((b) => {
     const v = b.vendorId ? vendors.get(String(b.vendorId)) : undefined;
     const a = amountsOf(b.amounts);
-    const notReady: NotReadyReason | null = !v || v.status === 'to_verify' ? 'vendor_not_verified' : v.status === 'blocked' ? 'vendor_blocked' : !v.bank?.account || !v.bank?.ifsc ? 'bank_missing' : null;
+    const notReady: NotReadyReason | null = !v || v.status === 'to_verify' ? 'vendor_not_verified' : v.status === 'blocked' ? 'vendor_blocked' : !v.bank?.account || !v.bank?.ifsc ? 'bank_missing' : !b.billedTo ? 'billed_to_missing' : null;
     const centreRows = b.split?.rows ?? [];
     return {
       id: String(b._id),
@@ -90,6 +92,7 @@ export async function paymentRunOverview(actor: Actor, runDateInput?: string | D
       urgent: Boolean(b.urgent),
       vendorId: b.vendorId ? String(b.vendorId) : null,
       vendorName: v?.legalName ?? b.vendorName ?? '',
+      billedTo: (b.billedTo ?? null) as Company | null,
       centre: centreRows.length > 1 ? `${centreRows.length} centres` : (centres.get(String(centreRows[0]?.costCentreId)) ?? ''),
       dueDate: b.dueDate ?? null,
       overdue: Boolean(b.dueDate && startOfDay(b.dueDate) < today),
@@ -128,6 +131,7 @@ export async function paymentRunOverview(actor: Actor, runDateInput?: string | D
 }
 
 export const paymentEdit = z.object({
+  billedTo: z.enum(COMPANIES).optional(),
   categoryId: z.string().refine(isValidId).optional(),
   tdsSection: z.enum(TDS_SECTIONS).optional(),
   tdsRate: z.number().min(0).max(100).optional(),
@@ -145,6 +149,10 @@ export async function updatePayment(actor: Actor, billId: string, input: z.input
   if (!['awaiting_finance', 'scheduled'].includes(bill.status as string)) throw conflict('Only approved, unpaid bills can be changed here.');
 
   const changes: string[] = [];
+  if (e.billedTo && e.billedTo !== bill.billedTo) {
+    bill.billedTo = e.billedTo;
+    changes.push(`billed to (${COMPANY_LABELS[e.billedTo]})`);
+  }
   if (e.categoryId && e.categoryId !== String(bill.categoryId)) {
     if (!(await CostCategory.exists({ _id: e.categoryId, status: 'active' }))) throw badRequest('Pick an active cost category.');
     bill.history.push({ at: new Date(), byId: toId(actor.id), byName: actor.name, action: 'category_changed', from: String(bill.categoryId ?? ''), to: e.categoryId });
@@ -174,16 +182,6 @@ export async function updatePayment(actor: Actor, billId: string, input: z.input
   return bill.toObject();
 }
 
-/** The company a bill is paid from: who it is billed to, else the company of its main cost centre. */
-export function companyOfBill(
-  bill: { billedTo?: string | null; split?: { rows?: { costCentreId: unknown; amount?: number | null; pct?: number | null }[] } | null },
-  centreCodes: Map<string, string>,
-): Company | null {
-  if (bill.billedTo === 'kido' || bill.billedTo === 'amelio') return bill.billedTo;
-  const rows = [...(bill.split?.rows ?? [])].sort((x, y) => (y.amount ?? y.pct ?? 0) - (x.amount ?? x.pct ?? 0));
-  return companyOfCentreCode(centreCodes.get(String(rows[0]?.costCentreId)));
-}
-
 /**
  * Builds the Axis Bank upload file (.xlsx, no header row) for the chosen bills and marks them scheduled.
  * Each bill is paid from the account of the company it is billed to.
@@ -196,17 +194,16 @@ export async function bankUploadFile(actor: Actor, runDate: Date, billIds: strin
   if (bills.length !== billIds.length) throw conflict('Some bills are no longer ready to pay. Refresh and try again.');
   const vendors = new Map((await Vendor.find({ _id: { $in: bills.map((b) => b.vendorId) } }).lean()).map((v) => [String(v._id), v]));
   const centreIdsOf = (b: (typeof bills)[number]): unknown[] => (b.split?.rows ?? []).map((r: { costCentreId: unknown }) => r.costCentreId);
-  const centres = new Map((await CostCentre.find({ _id: { $in: bills.flatMap(centreIdsOf) } }).select('code name type').lean()).map((c) => [String(c._id), c]));
+  const centres = new Map((await CostCentre.find({ _id: { $in: bills.flatMap(centreIdsOf) } }).select('name type').lean()).map((c) => [String(c._id), c]));
   const cats = new Map((await CostCategory.find({ _id: { $in: bills.map((b) => b.categoryId).filter(Boolean) } }).select('name').lean()).map((c) => [String(c._id), c.name]));
-  const centreCodes = new Map([...centres].map(([id, c]) => [id, c.code]));
   const c = config();
   const settings = { ifscPrefix: c.BANK_IFSC_PREFIX, accounts: { kido: c.BANK_KIDO_ACCOUNT.trim(), amelio: c.BANK_AMELIO_ACCOUNT.trim() } };
 
   const payments: BankPayment[] = bills.map((b) => {
     const v = vendors.get(String(b.vendorId));
     if (!v || v.status !== 'verified' || !v.bank?.account || !v.bank?.ifsc) throw conflict(`${b.number}: the vendor isn’t verified or has no bank details.`);
-    const company = companyOfBill(b, centreCodes);
-    if (!company) throw conflict(`${b.number}: couldn’t tell whether it is billed to Kid-O or Amelio. Check its cost centre.`);
+    const company = b.billedTo as Company | undefined;
+    if (!company) throw conflict(`${b.number}: set who it’s billed to (Kid-O or Amelio) first.`);
     if (!settings.accounts[company]) throw conflict(`The bank account for ${COMPANY_LABELS[company]} isn’t set up. Ask your admin to add it to the app settings.`);
     const billCentres = centreIdsOf(b).flatMap((id) => centres.get(String(id)) ?? []);
     return {

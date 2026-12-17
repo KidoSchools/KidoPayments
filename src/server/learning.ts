@@ -504,6 +504,10 @@ function readingFor(e: { vendorName?: string | null; gstin?: string | null; desc
   return {
     vendorName: val(e.vendorName || null),
     gstin: val(e.gstin || null),
+    vendorState: val(null),
+    billedTo: val(null),
+    billedToGstin: val(null),
+    billedToState: val(null),
     invoiceNo: val(null),
     invoiceDate: val(null),
     dueDate: val(null),

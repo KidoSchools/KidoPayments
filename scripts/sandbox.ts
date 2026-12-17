@@ -24,8 +24,10 @@ async function main() {
   await mongoose.connect(server.getUri(), { dbName: 'kido-sandbox' });
 
   const [hq, krc] = await CostCentre.create([
-    { code: 'HO', name: 'Head Office', type: 'head_office' },
-    { code: 'KRC-01', name: 'Koramangala', type: 'centre' },
+    { code: 'K-26', name: 'Kido Corporate', type: 'head_office', company: 'kido' },
+    { code: 'K-25', name: 'WTC Brigade', type: 'centre', company: 'kido' },
+    { code: 'A-27', name: 'Amelio Corporate', type: 'head_office', company: 'amelio' },
+    { code: 'A-19', name: 'Siruseri', type: 'centre', company: 'amelio' },
   ]);
   const [repairs] = await CostCategory.create([
     { code: 'RM', name: 'Repairs and maintenance', zohoAccount: 'Repairs and Maintenance', type: 'operating' },

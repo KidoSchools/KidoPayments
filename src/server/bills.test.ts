@@ -5,8 +5,9 @@ import { Bill } from '@/models/Bill';
 import { CategoryExample } from '@/models/CategoryExample';
 import { EmailOutbox } from '@/models/Support';
 import { Vendor } from '@/models/Vendor';
+import { CostCentre } from '@/models/Masters';
 import { resetTestDb, startTestDb, stopTestDb } from '../../tests/db';
-import { actorOf, makeCategory, makeTeam, makeUser, makeVendor } from '../../tests/factories';
+import { actorOf, makeCategory, makeCentre, makeTeam, makeUser, makeVendor } from '../../tests/factories';
 import { createApproval } from './approvals';
 import {
   approvalQueue,
@@ -77,6 +78,7 @@ describe('bills service', () => {
       vendorId,
       vendorName: 'Ignored on submit',
       invoiceNo: 'SE/114',
+      billedTo: 'kido',
       invoiceDate: '2026-11-06',
       amounts: { base: 33_900_00, cgst: 3_051_00, sgst: 3_051_00, igst: 0, total: 40_002_00 },
       categoryId: String(team.category._id),
@@ -131,6 +133,30 @@ describe('bills service', () => {
   });
 
   describe('checks', () => {
+    it('needs Billed To, and flags cost centres from the other company', async () => {
+      const none = await saveDraft(requester, await completeInput({ billedTo: null }));
+      expect((await checkBill(none as BillDoc)).blockers).toContain('Say whether the bill is billed to Kid-O or Amelio.');
+
+      const amelioCentre = await makeCentre({ name: 'Siruseri', code: 'A-19', company: 'amelio' });
+      await CostCentre.updateOne({ _id: team.centre._id }, { company: 'kido' });
+      const split = await saveDraft(
+        requester,
+        await completeInput({
+          billedTo: 'kido',
+          billedToGstin: '33aaack1234m1z5',
+          vendorState: 'Tamil Nadu',
+          split: { method: 'pct', rows: [{ costCentreId: String(team.centre._id), pct: 60 }, { costCentreId: String(amelioCentre._id), pct: 40 }] },
+        }),
+      );
+      expect(split).toMatchObject({ billedTo: 'kido', billedToGstin: '33AAACK1234M1Z5', vendorState: 'TN' });
+      const c = await checkBill(split as BillDoc);
+      // Flagged, not blocked: the Amelio part is booked to Kid-O's Corporate in Zoho.
+      expect(c.billedTo).toEqual({ company: 'kido', outside: ['Siruseri'], stateWarning: null });
+      expect(c.blockers).toEqual([]);
+
+      await expect(saveDraft(requester, await completeInput({ billedToGstin: '33AAACK' }))).rejects.toThrow();
+    });
+
     it('lists what is missing', async () => {
       const d = await saveDraft(requester, {});
       const c = await checkBill(d as BillDoc);

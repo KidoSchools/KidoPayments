@@ -4,7 +4,9 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { allocateSplit, checkTotal } from '@/domain/billMath';
-import type { Confidence as Level } from '@/domain/types';
+import { centresOutside, outsideMessage } from '@/domain/billedTo';
+import { GST_STATES, stateOfGstin } from '@/domain/gstStates';
+import { COMPANIES, COMPANY_LABELS, type Company, type Confidence as Level } from '@/domain/types';
 import { Combo } from '@/components/Combo';
 import { Confidence, ConfidenceKey } from '@/components/Confidence';
 import { Dialog } from '@/components/Dialog';
@@ -77,6 +79,9 @@ export function BillForm({ initial, centres, categories, baseCentreId, extractio
   const [reading, setReading] = useState<BillReading | null>(b?.read ?? null);
   const [form, setForm] = useState<FormState>(() => fromBill(initial));
   const [vendorId, setVendorId] = useState<string | null>(b?.vendorId ?? null);
+  const [billedTo, setBilledTo] = useState<Company | ''>(b?.billedTo ?? '');
+  const [billedToGstin, setBilledToGstin] = useState(b?.billedToGstin ?? '');
+  const [vendorState, setVendorState] = useState(b?.vendorState ?? '');
   const [vendorMatch, setVendorMatch] = useState<VendorMatch | null>(initial?.vendor ? { id: initial.vendor.id, legalName: initial.vendor.legalName, status: initial.vendor.status } : null);
   const [categoryId, setCategoryId] = useState<string | null>(b?.categoryId ?? null);
   const [suggestion, setSuggestion] = useState<{ categoryId: string; confidence: Level } | null>(
@@ -109,6 +114,9 @@ export function BillForm({ initial, centres, categories, baseCentreId, extractio
       vendorId,
       vendorName: form.vendorName,
       gstin: form.gstin,
+      billedTo: billedTo || null,
+      billedToGstin,
+      vendorState,
       invoiceNo: form.invoiceNo,
       invoiceDate: form.invoiceDate || null,
       billDueDate: form.billDueDate || null,
@@ -128,7 +136,7 @@ export function BillForm({ initial, centres, categories, baseCentreId, extractio
       otherFileIds: otherFiles.map((f) => f.id),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [vendorId, form, categoryId, splitMethod, splitRows, envMode, approvalId, overReason, notes, urgent, billFile, otherFiles],
+    [vendorId, billedTo, billedToGstin, vendorState, form, categoryId, splitMethod, splitRows, envMode, approvalId, overReason, notes, urgent, billFile, otherFiles],
   );
 
   const refreshChecks = useCallback(async (id: string) => {
@@ -223,6 +231,9 @@ export function BillForm({ initial, centres, categories, baseCentreId, extractio
         igst: paiseToInput(rd.igst.value ?? 0),
         total: paiseToInput(rd.total.value),
       });
+      setBilledTo(rd.billedTo?.value ?? '');
+      setBilledToGstin(rd.billedToGstin?.value ?? '');
+      setVendorState(rd.vendorState?.value ?? '');
       setVendorMatch(r.vendor);
       setVendorId(r.vendor?.id ?? null);
       if (r.suggestion) {
@@ -278,6 +289,7 @@ export function BillForm({ initial, centres, categories, baseCentreId, extractio
   const reasons: string[] = [];
   if (!billFile) reasons.push('upload the bill');
   if (!form.vendorName && !vendorId) reasons.push('add the vendor');
+  if (!billedTo) reasons.push('say who it’s billed to');
   if (!form.invoiceNo) reasons.push('add the invoice number');
   if (!form.invoiceDate) reasons.push('add the invoice date');
   if (!haveAmounts) reasons.push('add the base amount and total');
@@ -288,6 +300,9 @@ export function BillForm({ initial, centres, categories, baseCentreId, extractio
   if (envelopeOver && !overReason.trim()) reasons.push('say why it’s over the approved amount');
   if (checks?.duplicates.length) reasons.push('this invoice was already submitted');
   const canSubmit = reasons.length === 0 && !busy;
+  const centreCompany = new Map(centres.map((c) => [c.id, c.company]));
+  const outside = centresOutside(billedTo || null, filledRows.map((r) => ({ name: centres.find((c) => c.id === r.costCentreId)?.label ?? '', company: centreCompany.get(r.costCentreId!) })));
+  const readBilledTo = reading?.billedTo?.value ? reading.billedTo : null;
 
   const submit = async () => {
     setBusy('submit');
@@ -460,6 +475,50 @@ export function BillForm({ initial, centres, categories, baseCentreId, extractio
                   {textField('invoiceDate', 'Invoice date', { type: 'date' })}
                   {textField('billDueDate', 'Due date (if on the bill)', { type: 'date' })}
                 </div>
+                <div className="fields-grid">
+                  <div className={`field${readBilledTo && billedTo !== readBilledTo.value ? ' field-edited' : ''}`}>
+                    <label htmlFor="f-billedTo">
+                      Billed to {readBilledTo && billedTo === readBilledTo.value && <Confidence level={readBilledTo.confidence} />}
+                    </label>
+                    <select id="f-billedTo" className="select" value={billedTo} onChange={(e) => setBilledTo(e.target.value as Company | '')} aria-invalid={Boolean(fieldErrors.billedTo)}>
+                      <option value="">Pick the company on the bill</option>
+                      {COMPANIES.map((c) => (
+                        <option key={c} value={c}>
+                          {COMPANY_LABELS[c]}
+                        </option>
+                      ))}
+                    </select>
+                    {readBilledTo && billedTo !== readBilledTo.value ? (
+                      <span className="edited-note">
+                        Edited · the bill says {COMPANY_LABELS[readBilledTo.value!]}{' '}
+                        <button type="button" className="btn-link small" onClick={() => setBilledTo(readBilledTo.value!)}>
+                          Undo
+                        </button>
+                      </span>
+                    ) : (
+                      <span className="field-hint">The company in the bill’s Bill To. It’s booked in that company’s books.</span>
+                    )}
+                  </div>
+                  <div className="field">
+                    <label htmlFor="f-billedToGstin">
+                      Bill To GSTIN <span className="optional">(optional)</span>
+                    </label>
+                    <input id="f-billedToGstin" className="input" value={billedToGstin} onChange={(e) => setBilledToGstin(e.target.value.toUpperCase().replace(/\s/g, ''))} aria-invalid={Boolean(fieldErrors.billedToGstin)} maxLength={15} />
+                    {fieldErrors.billedToGstin ? <span className="field-error">{fieldErrors.billedToGstin}</span> : <span className="field-hint">{stateOfGstin(billedToGstin) ? `Destination of supply: ${stateOfGstin(billedToGstin)!.name}` : 'Kid-O’s or Amelio’s GSTIN as printed on the bill.'}</span>}
+                  </div>
+                  <div className="field">
+                    <label htmlFor="f-vendorState">Vendor’s state</label>
+                    <select id="f-vendorState" className="select" value={vendorState} onChange={(e) => setVendorState(e.target.value)}>
+                      <option value="">Pick the state in the vendor’s address</option>
+                      {GST_STATES.map((st) => (
+                        <option key={st.code} value={st.code}>
+                          {st.name}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="field-hint">Source of supply, from the vendor’s address on the bill.</span>
+                  </div>
+                </div>
                 <div className="fields-grid-3">{(['base', 'cgst', 'sgst', 'igst', 'total'] as AmountKey[]).map(amountField)}</div>
                 {reading && extractionOn && (
                   <button type="button" className="btn-link small" style={{ alignSelf: 'flex-start' }} onClick={extract} disabled={extracting}>
@@ -509,6 +568,18 @@ export function BillForm({ initial, centres, categories, baseCentreId, extractio
                   </button>
                 </div>
               ) : null}
+              {billedTo && outside.length > 0 && (
+                <div className="notice notice-warn" role="alert">
+                  <Icon name="alert" size={18} />
+                  <span>{outsideMessage(billedTo, outside)}</span>
+                </div>
+              )}
+              {checks?.billedTo?.stateWarning && (
+                <div className="notice notice-warn">
+                  <Icon name="alert" size={18} />
+                  <span>{checks.billedTo.stateWarning}</span>
+                </div>
+              )}
               {checks?.duplicates.length ? (
                 <div className="notice notice-warn" role="alert">
                   <Icon name="alert" size={18} />

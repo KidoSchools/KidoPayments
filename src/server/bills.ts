@@ -2,7 +2,9 @@ import { z } from 'zod';
 import { canDecide, canViewBill, hasRole, isActionNeeded, type BillAccessFacts } from '@/domain/access';
 import { allocateSplit, checkTotal, type Amounts, type TotalCheck } from '@/domain/billMath';
 import type { EnvelopeUsage } from '@/domain/envelope';
-import { BILL_STATUSES, type BillStatus, type Confidence, type Decision, type TdsSection } from '@/domain/types';
+import { billToStateWarning, centresOutside } from '@/domain/billedTo';
+import { findState } from '@/domain/gstStates';
+import { BILL_STATUSES, COMPANIES, type BillStatus, type Company, type Confidence, type Decision, type TdsSection } from '@/domain/types';
 import { canWithdraw, decide, isEditable, level2Reasons, WorkflowError, type L2Reason } from '@/domain/workflow';
 import { parseDate, startOfDay, todayIST } from '@/lib/dates';
 import { badRequest, conflict, forbidden, notFound } from '@/lib/errors';
@@ -50,6 +52,16 @@ export const billInput = z.object({
     .string()
     .default('')
     .transform((s) => s.toUpperCase().replace(/[^0-9A-Z]/g, '')),
+  billedTo: z.enum(COMPANIES).nullable().optional(),
+  billedToGstin: z
+    .string()
+    .default('')
+    .transform((s) => s.toUpperCase().replace(/[^0-9A-Z]/g, ''))
+    .refine((s) => !s || /^\d{2}[A-Z0-9]{13}$/.test(s), 'Enter the 15-character GSTIN.'),
+  vendorState: z
+    .string()
+    .default('')
+    .transform((s) => findState(s)?.code ?? ''),
   invoiceNo: z.string().trim().max(60).default(''),
   invoiceDate: dateish,
   billDueDate: dateish,
@@ -155,6 +167,9 @@ export async function saveDraft(actor: Actor, input: BillInput, billId?: string)
     vendorId: data.vendorId ? toId(data.vendorId) : undefined,
     vendorName: data.vendorName,
     gstin: data.gstin,
+    billedTo: data.billedTo ?? undefined,
+    billedToGstin: data.billedToGstin,
+    vendorState: data.vendorState,
     invoiceNo: data.invoiceNo,
     invoiceDate: data.invoiceDate ?? undefined,
     billDueDate: data.billDueDate ?? undefined,
@@ -172,7 +187,7 @@ export async function saveDraft(actor: Actor, input: BillInput, billId?: string)
   if (bill) {
     bill.set(fields);
     // Unset cleared optional references.
-    for (const key of ['vendorId', 'invoiceDate', 'billDueDate', 'categoryId', 'billFileId'] as const) if (!fields[key]) bill.set(key, undefined);
+    for (const key of ['vendorId', 'billedTo', 'invoiceDate', 'billDueDate', 'categoryId', 'billFileId'] as const) if (!fields[key]) bill.set(key, undefined);
     if (!fields.envelope.approvalId) bill.set('envelope.approvalId', undefined);
     await bill.save();
   } else {
@@ -231,7 +246,9 @@ export interface BillChecks {
   totalEdited: boolean;
   l2Reasons: L2Reason[];
   split: { ok: boolean; allocated: number; left: number; pctTotal: number };
-  /** Why the bill can't be submitted yet; empty when it can. */
+  /** Who the bill is billed to; cost centres from the other company; a Bill To state mismatch. */
+  billedTo: { company: Company | null; outside: string[]; stateWarning: string | null };
+  /** Why the bill can’t be submitted yet; empty when it can. */
   blockers: string[];
 }
 
@@ -266,8 +283,8 @@ export async function checkBill(bill: BillDoc): Promise<BillChecks> {
     if (ledger) envelope = { usage: ledger.usage, ref: ledger.approval.ref, kind: ledger.approval.kind };
   }
 
-  const read = bill.read as BillReading | null;
-  const totalEdited = Boolean(read?.total?.value != null && a.total != null && read.total.value !== a.total);
+  const readTotal = (bill.read as BillReading | null)?.total?.value;
+  const totalEdited = Boolean(readTotal != null && a.total != null && readTotal !== a.total);
   const l2 = level2Reasons({ total: a.total ?? 0, totalEdited, envelopeOverBy: envelope?.usage.overBy ?? 0 }, settings.rules);
 
   const rows = bill.split?.rows ?? [];
@@ -277,10 +294,20 @@ export async function checkBill(bill: BillDoc): Promise<BillChecks> {
       ? { ok: rows.length === 1, allocated: rows.length ? (a.total ?? 0) : 0, left: rows.length ? 0 : (a.total ?? 0), pctTotal: rows.length ? 100 : 0 }
       : allocateSplit(a.total ?? 0, method, rows.map((r) => ({ costCentreId: String(r.costCentreId), pct: r.pct ?? 0, amount: r.amount ?? 0 })));
 
+  const company = (bill.billedTo ?? null) as Company | null;
+  const rowCentres = rows.length ? await CostCentre.find({ _id: { $in: rows.map((r) => r.costCentreId) } }).select('name company').lean() : [];
+  const read = bill.read as BillReading | null;
+  const billedTo = {
+    company,
+    outside: centresOutside(company, rowCentres.map((c) => ({ name: c.name, company: c.company }))),
+    stateWarning: billToStateWarning(bill.billedToGstin, read?.billedToState?.value ?? null),
+  };
+
   const blockers: string[] = [];
   if (!bill.billFileId) blockers.push('Upload the bill.');
   if (vendor.kind === 'none') blockers.push('Add the vendor.');
   if (vendor.kind === 'matched' && vendor.status === 'blocked') blockers.push('This vendor is blocked. Talk to Finance.');
+  if (!company) blockers.push('Say whether the bill is billed to Kid-O or Amelio.');
   if (!bill.invoiceNo) blockers.push('Add the invoice number.');
   if (!bill.invoiceDate) blockers.push('Add the invoice date.');
   if (!haveAmounts) blockers.push('Add the base amount and total.');
@@ -291,7 +318,7 @@ export async function checkBill(bill: BillDoc): Promise<BillChecks> {
   if (envelope && envelope.usage.overBy > 0 && !bill.overReason) blockers.push('Say why it’s over the approved amount.');
   if (duplicates.length && settings.rules.blockDuplicates) blockers.push(`This invoice was already submitted as ${duplicates.map((d) => d.number).join(', ')}.`);
 
-  return { total, vendor, duplicates, envelope, totalEdited, l2Reasons: l2, split: { ok: splitResult.ok, allocated: splitResult.allocated, left: splitResult.left, pctTotal: splitResult.pctTotal }, blockers };
+  return { total, vendor, duplicates, envelope, totalEdited, l2Reasons: l2, split: { ok: splitResult.ok, allocated: splitResult.allocated, left: splitResult.left, pctTotal: splitResult.pctTotal }, billedTo, blockers };
 }
 
 /* ------------------------------------------------------------------ */

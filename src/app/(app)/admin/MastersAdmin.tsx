@@ -5,12 +5,14 @@ import { useRef, useState } from 'react';
 import { Dialog } from '@/components/Dialog';
 import { Icon } from '@/components/Icon';
 import { useToast } from '@/components/Toast';
+import { COMPANIES, COMPANY_LABELS } from '@/domain/types';
 import { ApiError, apiFetch } from '@/lib/client';
 
 export interface MasterJson {
   _id: string;
   code: string;
   name: string;
+  company?: string;
   type: string;
   status: 'active' | 'archived';
   zohoAccount?: string;
@@ -33,7 +35,7 @@ const TYPES: Record<Kind, { value: string; label: string }[]> = {
 };
 
 const TEMPLATE: Record<Kind, string> = {
-  centres: 'code,name,type,status\nKRC-01,Koramangala,centre,active\n',
+  centres: 'name,code,company,type,status\nWTC Brigade,K-25,Kid-O,centre,active\n',
   categories:
     'code,name,zoho_account,other_zoho_names,description,type,status\nRM,Repairs and maintenance,Repairs & Maintenance,Facility Management & repairs; Repairs and Maintenance,"AC servicing, plumbing, electrical repairs, painting",operating,active\n',
 };
@@ -99,7 +101,10 @@ export function MastersAdmin({ kind, items }: { kind: Kind; items: MasterJson[] 
         </div>
       </div>
       <p className="small muted" style={{ margin: 0 }}>
-        CSV columns: {TEMPLATE[kind].split('\n')[0]}. Rows are matched on code, so importing again updates them.{' '}
+        CSV columns: {TEMPLATE[kind].split('\n')[0]}.{' '}
+        {kind === 'centres'
+          ? 'Rows are matched on name, so importing again updates them and codes can change. Company is Kid-O or Amelio; leave it out to take it from the code (K or A). Rename a centre here rather than in a file.'
+          : 'Rows are matched on code, so importing again updates them.'}{' '}
         <a href={`data:text/csv;charset=utf-8,${encodeURIComponent(TEMPLATE[kind])}`} download={`${kind}-template.csv`}>
           Download a template
         </a>
@@ -124,7 +129,7 @@ export function MastersAdmin({ kind, items }: { kind: Kind; items: MasterJson[] 
         </div>
       )}
       <div className="row-between">
-        <input className="input" aria-label={`Search ${noun}s`} placeholder="Search code or name" value={q} onChange={(e) => setQ(e.target.value)} style={{ maxWidth: 280 }} />
+        <input className="input" aria-label={`Search ${noun}s`} placeholder="Search name or code" value={q} onChange={(e) => setQ(e.target.value)} style={{ maxWidth: 280 }} />
         <label className="check">
           <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived
         </label>
@@ -136,8 +141,9 @@ export function MastersAdmin({ kind, items }: { kind: Kind; items: MasterJson[] 
           <table className="table table-cards">
             <thead>
               <tr>
-                <th scope="col">Code</th>
                 <th scope="col">Name</th>
+                <th scope="col">Code</th>
+                {kind === 'centres' && <th scope="col">Company</th>}
                 {kind === 'categories' && <th scope="col">Zoho account</th>}
                 <th scope="col">Type</th>
                 <th scope="col">Status</th>
@@ -149,13 +155,12 @@ export function MastersAdmin({ kind, items }: { kind: Kind; items: MasterJson[] 
             <tbody>
               {shown.map((i) => (
                 <tr key={i._id}>
-                  <td data-label="Code" className="strong">
-                    {i.code}
-                  </td>
-                  <td data-label="Name">
+                  <td data-label="Name" className="strong">
                     {i.name}
                     {kind === 'categories' && i.description && <div className="small muted">{i.description}</div>}
                   </td>
+                  <td data-label="Code">{i.code || '—'}</td>
+                  {kind === 'centres' && <td data-label="Company">{COMPANY_LABELS[i.company as keyof typeof COMPANY_LABELS] ?? '—'}</td>}
                   {kind === 'categories' && (
                     <td data-label="Zoho account">
                       {i.zohoAccount || '—'}
@@ -167,7 +172,7 @@ export function MastersAdmin({ kind, items }: { kind: Kind; items: MasterJson[] 
                     <span className={`pill ${i.status === 'active' ? 'pill-ok' : 'pill-draft'}`}>{i.status === 'active' ? 'Active' : 'Archived'}</span>
                   </td>
                   <td data-label="Edit">
-                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => setEditing(i)} aria-label={`Edit ${i.code}`}>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => setEditing(i)} aria-label={`Edit ${i.name}`}>
                       Edit
                     </button>
                   </td>
@@ -187,6 +192,7 @@ function MasterDialog({ kind, item, onClose }: { kind: Kind; item: MasterJson | 
   const toast = useToast();
   const [code, setCode] = useState(item?.code ?? '');
   const [name, setName] = useState(item?.name ?? '');
+  const [company, setCompany] = useState(item?.company ?? '');
   const [type, setType] = useState(item?.type ?? TYPES[kind][0].value);
   const [zoho, setZoho] = useState(item?.zohoAccount ?? '');
   const [description, setDescription] = useState(item?.description ?? '');
@@ -200,10 +206,10 @@ function MasterDialog({ kind, item, onClose }: { kind: Kind; item: MasterJson | 
     setError('');
     setFields({});
     try {
-      const json = { code, name, type, status, ...(kind === 'categories' ? { zohoAccount: zoho, description, otherZohoNames: otherNames } : {}) };
+      const json = { code, name, type, status, ...(kind === 'categories' ? { zohoAccount: zoho, description, otherZohoNames: otherNames } : { company }) };
       if (item) await apiFetch(`/api/masters/${kind}/${item._id}`, { method: 'PUT', json });
       else await apiFetch(`/api/masters/${kind}`, { json });
-      toast({ text: `Saved ${code.toUpperCase()}` });
+      toast({ text: `Saved ${kind === 'centres' ? name.trim() : code.toUpperCase()}` });
       onClose();
       router.refresh();
     } catch (e) {
@@ -227,9 +233,30 @@ function MasterDialog({ kind, item, onClose }: { kind: Kind; item: MasterJson | 
         </>
       }
     >
+      <div className="field">
+        <label htmlFor="m-name">Name</label>
+        <input id="m-name" className="input" value={name} onChange={(e) => setName(e.target.value)} aria-invalid={Boolean(fields.name)} />
+        {fields.name && <span className="field-error">{fields.name}</span>}
+      </div>
+      {kind === 'centres' && (
+        <div className="field">
+          <label htmlFor="m-company">Company</label>
+          <select id="m-company" className="select" value={company} onChange={(e) => setCompany(e.target.value)} aria-invalid={Boolean(fields.company)}>
+            <option value="">From the code (K or A)</option>
+            {COMPANIES.map((c) => (
+              <option key={c} value={c}>
+                {COMPANY_LABELS[c]}
+              </option>
+            ))}
+          </select>
+          {fields.company && <span className="field-error">{fields.company}</span>}
+        </div>
+      )}
       <div className="fields-grid">
         <div className="field">
-          <label htmlFor="m-code">Code</label>
+          <label htmlFor="m-code">
+            Code {kind === 'centres' && <span className="optional">(optional)</span>}
+          </label>
           <input id="m-code" className="input" value={code} onChange={(e) => setCode(e.target.value)} aria-invalid={Boolean(fields.code)} />
           {fields.code && <span className="field-error">{fields.code}</span>}
         </div>
@@ -243,11 +270,6 @@ function MasterDialog({ kind, item, onClose }: { kind: Kind; item: MasterJson | 
             ))}
           </select>
         </div>
-      </div>
-      <div className="field">
-        <label htmlFor="m-name">Name</label>
-        <input id="m-name" className="input" value={name} onChange={(e) => setName(e.target.value)} aria-invalid={Boolean(fields.name)} />
-        {fields.name && <span className="field-error">{fields.name}</span>}
       </div>
       {kind === 'categories' && (
         <div className="field">

@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import type { Confidence } from '@/domain/types';
+import { findState, stateOfGstin } from '@/domain/gstStates';
+import { parseCompany, type Company, type Confidence } from '@/domain/types';
 import { config, isExtractionConfigured } from '@/lib/config';
 import { parseDate } from '@/lib/dates';
 import { unavailable } from '@/lib/errors';
@@ -17,7 +18,7 @@ export type Generate = (input: { mimeType: string; data: Buffer | null; text: st
 const conf = z.enum(['high', 'medium', 'low']).catch('low');
 const field = z.object({ value: z.string().nullable().catch(null), confidence: conf }).nullable().catch(null);
 
-const BILL_FIELDS = ['vendorName', 'gstin', 'invoiceNo', 'invoiceDate', 'dueDate', 'base', 'cgst', 'sgst', 'igst', 'total', 'category', 'items'] as const;
+const BILL_FIELDS = ['vendorName', 'gstin', 'vendorState', 'billedToName', 'billedToGstin', 'billedToState', 'invoiceNo', 'invoiceDate', 'dueDate', 'base', 'cgst', 'sgst', 'igst', 'total', 'category', 'items'] as const;
 const billRaw = z.object(Object.fromEntries(BILL_FIELDS.map((f) => [f, field.optional()])) as Record<(typeof BILL_FIELDS)[number], z.ZodOptional<typeof field>>);
 
 export interface ReadValue<T> {
@@ -28,6 +29,12 @@ export interface ReadValue<T> {
 export interface BillReading {
   vendorName: ReadValue<string>;
   gstin: ReadValue<string>;
+  /** Two-letter state code of the vendor's address on the bill (source of supply). */
+  vendorState: ReadValue<string>;
+  /** The company named in Bill To, and its GSTIN and address state as printed. */
+  billedTo: ReadValue<Company>;
+  billedToGstin: ReadValue<string>;
+  billedToState: ReadValue<string>;
   invoiceNo: ReadValue<string>;
   invoiceDate: ReadValue<string>; // ISO yyyy-mm-dd
   dueDate: ReadValue<string>;
@@ -50,8 +57,12 @@ const fieldSchema = {
 
 const BILL_PROMPT = `You read Indian vendor invoices (GST bills) for a school group's accounts team.
 Return JSON with these fields, each as {"value": string|null, "confidence": "high"|"medium"|"low"}:
-- vendorName: the seller's legal name (not the buyer, which is Kido / Kido Schools)
+- vendorName: the seller's legal name (not the buyer)
 - gstin: the seller's 15-character GSTIN
+- vendorState: the Indian state in the seller's address, e.g. "Tamil Nadu"
+- billedToName: the buyer's name in "Bill To" / "Billed To" / "Buyer", e.g. "Kid-O Education Pvt Ltd" or "Amelio Early Education Pvt Ltd" (not a "Ship To" party)
+- billedToGstin: the buyer's 15-character GSTIN printed in the Bill To section
+- billedToState: the Indian state in the Bill To address
 - invoiceNo: the invoice / bill number
 - invoiceDate and dueDate: as YYYY-MM-DD (dates are day-first in India)
 - base: taxable value before GST
@@ -77,11 +88,29 @@ function date(f: z.infer<typeof field> | undefined): ReadValue<string> {
   return { value: v, confidence: v ? (f?.confidence ?? 'low') : 'low' };
 }
 
+const cleanGstin = (s: string) => s.toUpperCase().replace(/[^0-9A-Z]/g, '');
+function state(f: z.infer<typeof field> | undefined): ReadValue<string> {
+  const v = findState(f?.value)?.code ?? null;
+  return { value: v, confidence: v ? (f?.confidence ?? 'low') : 'low' };
+}
+function company(f: z.infer<typeof field> | undefined): ReadValue<Company> {
+  const v = parseCompany(f?.value);
+  return { value: v, confidence: v ? (f?.confidence ?? 'low') : 'low' };
+}
+
 export function normaliseBillReading(json: unknown): BillReading {
   const raw = billRaw.parse(json && typeof json === 'object' ? json : {});
+  const gstin = str(raw.gstin, cleanGstin);
+  // The vendor's address gives the source of supply; failing that, the state its GSTIN is registered in.
+  const vendorState = state(raw.vendorState);
+  const gstinState = stateOfGstin(gstin.value)?.code ?? null;
   return {
     vendorName: str(raw.vendorName),
-    gstin: str(raw.gstin, (s) => s.toUpperCase().replace(/[^0-9A-Z]/g, '')),
+    gstin,
+    vendorState: vendorState.value || !gstinState ? vendorState : { value: gstinState, confidence: 'medium' },
+    billedTo: company(raw.billedToName),
+    billedToGstin: str(raw.billedToGstin, cleanGstin),
+    billedToState: state(raw.billedToState),
     invoiceNo: str(raw.invoiceNo),
     invoiceDate: date(raw.invoiceDate),
     dueDate: date(raw.dueDate),

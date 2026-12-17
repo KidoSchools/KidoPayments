@@ -28,7 +28,26 @@ describe('bill reading', () => {
 
   it('survives garbage from the model', () => {
     expect(normaliseBillReading('nope').total.value).toBeNull();
+    expect(normaliseBillReading('nope').billedTo).toEqual({ value: null, confidence: 'low' });
     expect(normaliseBillReading({ total: 'x' }).total.value).toBeNull();
+  });
+
+  it('reads Billed To, its GSTIN and the supply states', () => {
+    const r = normaliseBillReading({
+      gstin: { value: '29ABCDE1234F1Z5', confidence: 'high' },
+      vendorState: { value: 'Tamilnadu', confidence: 'high' },
+      billedToName: { value: 'AMELIO EARLY EDUCATION PRIVATE LIMITED', confidence: 'high' },
+      billedToGstin: { value: '33 aaaca1234m1z5', confidence: 'medium' },
+      billedToState: { value: 'Tamil Nadu (33)', confidence: 'high' },
+    });
+    expect(r.vendorState).toEqual({ value: 'TN', confidence: 'high' });
+    expect(r.billedTo).toEqual({ value: 'amelio', confidence: 'high' });
+    expect(r.billedToGstin).toEqual({ value: '33AAACA1234M1Z5', confidence: 'medium' });
+    expect(r.billedToState.value).toBe('TN');
+    // No vendor address state: fall back to the state its GSTIN is registered in.
+    expect(normaliseBillReading({ gstin: { value: '29ABCDE1234F1Z5', confidence: 'high' } }).vendorState).toEqual({ value: 'KA', confidence: 'medium' });
+    // A Bill To that is neither company is left for the person to pick.
+    expect(normaliseBillReading({ billedToName: { value: 'Acme Ltd', confidence: 'high' } }).billedTo.value).toBeNull();
   });
 
   it('says reading is not set up when there is no Gemini config', async () => {

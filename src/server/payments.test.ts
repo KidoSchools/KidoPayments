@@ -89,7 +89,7 @@ describe('payments service', () => {
     const day = `${String(d.getUTCDate()).padStart(2, '0')}${String(d.getUTCMonth() + 1).padStart(2, '0')}${d.getUTCFullYear()}`;
     // No header row: the first row is the payment.
     expect(rows).toEqual([
-      ['N', '39324', String(excelSerial(runDate)), 'Sharma', '123456789012', `Koramangala - Repairs for Nov 26 - Rent as per agreement`, '', '924000000000002', `${day}01`, 'HDFC0001234', '11'],
+      ['N', '39324', String(excelSerial(runDate)), 'Sharma', '123456789012', `${team.centre.name} - Repairs for Nov 26 - Rent as per agreement`, '', '924000000000002', `${day}01`, 'HDFC0001234', '11'],
     ]);
     expect((await Bill.findById(b._id))?.status).toBe('scheduled');
 
@@ -109,21 +109,25 @@ describe('payments service', () => {
   it('pays each bill from its company account and marks Axis vendors as within the bank', async () => {
     const axis = await makeVendor({ bank: { holder: 'Axis Vendor', account: '  9170 1002 3456  ', ifsc: 'utib0000123' } });
     const kidoCentre = await makeCentre({ code: 'K-26', name: 'Kido Corporate', type: 'head_office' });
-    const a = await approvedBill('KB-2026-0001', { billedTo: undefined, vendorId: axis._id, split: { method: 'single', rows: [{ costCentreId: kidoCentre._id, pct: 100, amount: 40_002_00 }] }, payment: { runDate, net: 39_324_49 } });
+    const a = await approvedBill('KB-2026-0001', { billedTo: 'kido', vendorId: axis._id, split: { method: 'single', rows: [{ costCentreId: kidoCentre._id, pct: 100, amount: 40_002_00 }] }, payment: { runDate, net: 39_324_49 } });
     const b = await approvedBill('KB-2026-0002', { payment: { runDate, net: 10_000_50 } });
     const rows = readXlsx(await bankUploadFile(finance, runDate, [String(b._id), String(a._id)]));
     // Sorted by bill number; serials count up within the file.
     expect(rows.map((r) => [r[0], r[1], r[4], r[5].split(' - ')[0], r[7], r[8].slice(-2), r[10]])).toEqual([
       ['I', '39324', '917010023456', 'Corporate', '920000000000001', '01', '10'],
-      ['N', '10001', '123456789012', 'Koramangala', '924000000000002', '02', '11'],
+      ['N', '10001', '123456789012', team.centre.name, '924000000000002', '02', '11'],
     ]);
     expect(rows[0][9]).toBe('UTIB0000123');
   });
 
-  it('explains when the company or its bank account is unknown', async () => {
+  it('holds bills without Billed To until Finance sets it, and needs the company account', async () => {
+    // The cost centre's company doesn't decide who pays: only Billed To does.
+    await CostCentre.updateOne({ _id: team.centre._id }, { company: 'amelio' });
     const b = await approvedBill('KB-2026-0001', { billedTo: undefined });
+    expect((await paymentRunOverview(finance, runDate)).notInRun.map((r) => r.notReady)).toEqual(['billed_to_missing']);
     await expect(bankUploadFile(finance, runDate, [String(b._id)])).rejects.toThrow(/Kid-O or Amelio/);
-    await CostCentre.updateOne({ _id: team.centre._id }, { code: 'A-01' });
+    await updatePayment(finance, String(b._id), { billedTo: 'amelio' });
+    expect((await paymentRunOverview(finance, runDate)).inRun.map((r) => r.billedTo)).toEqual(['amelio']);
     process.env.BANK_AMELIO_ACCOUNT = '';
     await expect(bankUploadFile(finance, runDate, [String(b._id)])).rejects.toThrow(/Amelio Early Education/);
     expect((await Bill.findById(b._id))?.status).toBe('awaiting_finance');

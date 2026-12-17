@@ -83,3 +83,12 @@ export function companyOfCentreCode(code: string | null | undefined): Company | 
   const first = (code ?? '').trim().charAt(0).toUpperCase();
   return first === 'K' ? 'kido' : first === 'A' ? 'amelio' : null;
 }
+
+/** Reads a company from text such as "Kid-O Education Pvt Ltd", "Amelio", "K" or "A". */
+export function parseCompany(text: string | null | undefined): Company | null {
+  const t = (text ?? '').trim().toLowerCase();
+  if (!t) return null;
+  const amelio = /amelio/.test(t) || t === 'a';
+  const kido = /kid[\s-]*o\b|kidoschools|kido/.test(t) || t === 'k';
+  return amelio === kido ? null : amelio ? 'amelio' : 'kido';
+}

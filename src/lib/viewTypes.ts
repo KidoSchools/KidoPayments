@@ -1,4 +1,4 @@
-import type { BillStatus, Confidence, TdsSection } from '@/domain/types';
+import type { BillStatus, Company, Confidence, TdsSection } from '@/domain/types';
 import type { getBillDetail } from '@/server/bills';
 import type { BillReading } from '@/server/extraction';
 
@@ -11,6 +11,9 @@ export interface BillJson {
   vendorId?: string;
   vendorName?: string;
   gstin?: string;
+  billedTo?: Company;
+  billedToGstin?: string;
+  vendorState?: string;
   invoiceNo?: string;
   invoiceDate?: string;
   billDueDate?: string;
@@ -50,6 +53,8 @@ type Detail = Awaited<ReturnType<typeof getBillDetail>>;
 export type BillDetailJson = Omit<Detail, 'bill'> & { bill: BillJson };
 
 export interface Option {
+  /** For cost centres: the company it belongs to. */
+  company?: string;
   id: string;
   label: string;
   meta?: string;

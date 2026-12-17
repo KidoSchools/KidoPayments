@@ -50,6 +50,10 @@ const billSchema = new Schema(
     gstin: { type: String, default: '', uppercase: true, trim: true },
     /** The company the invoice is billed to (Kid-O or Amelio), read from the bill or chosen at upload. */
     billedTo: { type: String, enum: COMPANIES },
+    /** The Bill To GSTIN on the invoice; its state is the destination of supply. */
+    billedToGstin: { type: String, default: '', uppercase: true, trim: true },
+    /** Two-letter state code of the vendor's address on the bill: the source of supply. */
+    vendorState: { type: String, default: '', uppercase: true, trim: true },
     invoiceNo: { type: String, default: '', trim: true },
     invoiceDate: { type: Date },
     billDueDate: { type: Date },

@@ -7,7 +7,7 @@ import { Dialog } from '@/components/Dialog';
 import { Icon } from '@/components/Icon';
 import { StatusPill, UrgentPill } from '@/components/StatusPill';
 import { useToast } from '@/components/Toast';
-import { TDS_SECTIONS, type BillStatus } from '@/domain/types';
+import { COMPANIES, COMPANY_LABELS, TDS_SECTIONS, type BillStatus, type Company } from '@/domain/types';
 import { apiFetch, downloadPost } from '@/lib/client';
 import { formatDate, formatShortDate } from '@/lib/dates';
 import { formatINR } from '@/lib/money';
@@ -35,6 +35,7 @@ export interface RunRowJson {
   utr: string;
   runDate: string | null;
   notReady: string | null;
+  billedTo: string | null;
 }
 
 export interface RunView {
@@ -379,7 +380,23 @@ export function PaymentRun({
                       {formatINR(r.net)}
                     </td>
                     <td data-label="Why not">
-                      {r.notReady ? (
+                      {r.notReady === 'billed_to_missing' ? (
+                        <select
+                          className="select"
+                          aria-label={`Billed to for ${r.number}`}
+                          defaultValue=""
+                          disabled={busy}
+                          onChange={(e) => e.target.value && savePayment(r.id, { billedTo: e.target.value }, `${r.number}: billed to ${COMPANY_LABELS[e.target.value as Company]}`)}
+                          style={{ maxWidth: 220 }}
+                        >
+                          <option value="">Set Billed To…</option>
+                          {COMPANIES.map((c) => (
+                            <option key={c} value={c}>
+                              {COMPANY_LABELS[c]}
+                            </option>
+                          ))}
+                        </select>
+                      ) : r.notReady ? (
                         <span className="pill pill-warn">{notReadyText[r.notReady] ?? r.notReady}</span>
                       ) : r.runDate ? (
                         `In the ${formatDate(r.runDate)} run`

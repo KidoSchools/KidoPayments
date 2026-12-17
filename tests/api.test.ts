@@ -86,6 +86,7 @@ describe('API routes', () => {
           billFileId: file.id,
           vendorId: String(vendorRes._id),
           invoiceNo: 'A-1',
+          billedTo: 'kido',
           invoiceDate: '2026-11-06',
           amounts: { base: 10000, cgst: 900, sgst: 900, igst: 0, total: 11800 },
           categoryId: String(team.category._id),
@@ -135,7 +136,7 @@ describe('API routes', () => {
     expect((await peopleRoute(req('/api/people', { cookie: requesterCookie }), noParams)).status).toBe(403);
     expect((await paymentsRoute(req('/api/payments/run', { cookie: requesterCookie }), ctx({ action: 'run' }))).status).toBe(403);
     const adminCookie = await cookieFor(team.admin);
-    expect((await addMasterRoute(req('/api/masters/centres', { method: 'POST', cookie: adminCookie, json: { code: 'X', name: 'X' } }), ctx({ kind: 'centres' }))).status).toBe(200);
+    expect((await addMasterRoute(req('/api/masters/centres', { method: 'POST', cookie: adminCookie, json: { code: 'K-99', name: 'X' } }), ctx({ kind: 'centres' }))).status).toBe(200);
     // pickers are open to every signed-in person
     expect((await mastersRoute(req('/api/masters/categories', { cookie: requesterCookie }), ctx({ kind: 'categories' }))).status).toBe(200);
     expect((await mastersRoute(req('/api/masters/other', { cookie: requesterCookie }), ctx({ kind: 'other' }))).status).toBe(404);

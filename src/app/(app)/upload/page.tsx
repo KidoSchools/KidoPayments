@@ -1,3 +1,5 @@
+import { COMPANY_SHORT } from '@/domain/billedTo';
+import type { Company } from '@/domain/types';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { isEditable } from '@/domain/workflow';
@@ -28,7 +30,7 @@ export default async function UploadPage({ searchParams }: { searchParams: Promi
   return (
     <BillForm
       initial={initial}
-      centres={centres.map((c) => ({ id: String(c._id), label: c.name, meta: c.code }))}
+      centres={centres.map((c) => ({ id: String(c._id), label: c.name, meta: [c.code, c.company ? COMPANY_SHORT[c.company as Company] : ''].filter(Boolean).join(' · '), company: c.company ?? undefined }))}
       categories={categories.map((c) => ({ id: String(c._id), label: c.name, meta: c.code }))}
       baseCentreId={me.baseCostCentreId}
       extractionOn={isExtractionConfigured()}

@@ -1,8 +1,9 @@
 import { z } from 'zod';
 import { canManageMasters } from '@/domain/access';
 import { cell, issuesText, readCsv } from '@/lib/csv';
+import { COMPANY_LABELS, companyOfCentreCode, parseCompany } from '@/domain/types';
 import { conflict, forbidden, notFound } from '@/lib/errors';
-import { CATEGORY_TYPES, CENTRE_TYPES, CostCategory, CostCentre, MASTER_STATUSES } from '@/models/Masters';
+import { CATEGORY_TYPES, CENTRE_TYPES, centreKey, CostCategory, CostCentre, MASTER_STATUSES } from '@/models/Masters';
 import { audit } from './audit';
 import type { Actor } from './context';
 
@@ -14,12 +15,30 @@ const code = z
   .regex(/^[A-Za-z0-9-_/]+$/, 'Use letters, numbers and dashes only.')
   .transform((s) => s.toUpperCase());
 
-export const centreInput = z.object({
-  code,
-  name: z.string().trim().min(1, 'Enter a name.').max(100),
-  type: z.enum(CENTRE_TYPES).default('centre'),
-  status: z.enum(MASTER_STATUSES).default('active'),
-});
+/** Cost centres are identified by name. The code is an optional label; the company comes from the
+ * company column, or else from a code starting with K (Kid-O) or A (Amelio). */
+export const centreInput = z
+  .object({
+    name: z.string().trim().min(1, 'Enter a name.').max(100),
+    code: z
+      .string()
+      .trim()
+      .max(20, 'Keep the code under 20 characters.')
+      .regex(/^[A-Za-z0-9-_/]*$/, 'Use letters, numbers and dashes only.')
+      .transform((s) => s.toUpperCase())
+      .default(''),
+    company: z.string().trim().optional().nullable(),
+    type: z.enum(CENTRE_TYPES).default('centre'),
+    status: z.enum(MASTER_STATUSES).default('active'),
+  })
+  .transform((d, ctx) => {
+    const company = parseCompany(d.company) ?? companyOfCentreCode(d.code);
+    if (!company) {
+      ctx.addIssue({ code: 'custom', path: ['company'], message: `Say which company it belongs to: ${COMPANY_LABELS.kido} or ${COMPANY_LABELS.amelio}.` });
+      return z.NEVER;
+    }
+    return { ...d, company, nameKey: centreKey(d.name) };
+  });
 
 export const categoryInput = z.object({
   code,
@@ -54,8 +73,9 @@ export async function saveMaster(actor: Actor, kind: Kind, input: unknown, id?: 
   if (!canManageMasters(actor)) throw forbidden();
   const data = (kind === 'centre' ? centreInput : categoryInput).parse(input);
   const Model = modelOf(kind);
-  const clash = await Model.findOne({ code: data.code, ...(id ? { _id: { $ne: id } } : {}) }).lean();
-  if (clash) throw conflict(`There’s already a ${labelOf(kind)} with code ${data.code}.`);
+  const unique = 'nameKey' in data ? { nameKey: data.nameKey } : { code: data.code };
+  const clash = await Model.findOne({ ...unique, ...(id ? { _id: { $ne: id } } : {}) }).lean();
+  if (clash) throw conflict('nameKey' in data ? `There’s already a cost centre called ${clash.name}.` : `There’s already a ${labelOf(kind)} with code ${data.code}.`);
   let doc;
   if (id) {
     doc = await Model.findByIdAndUpdate(id, data, { returnDocument: 'after', runValidators: true }).lean();
@@ -63,7 +83,7 @@ export async function saveMaster(actor: Actor, kind: Kind, input: unknown, id?: 
   } else {
     doc = (await Model.create(data)).toObject();
   }
-  await audit(actor, entityOf(kind), String(doc._id), id ? 'updated' : 'added', `${id ? 'Updated' : 'Added'} ${labelOf(kind)} ${data.code} · ${data.name}`, data);
+  await audit(actor, entityOf(kind), String(doc._id), id ? 'updated' : 'added', `${id ? 'Updated' : 'Added'} ${labelOf(kind)} ${[data.code, data.name].filter(Boolean).join(' · ')}`, data);
   return doc;
 }
 
@@ -74,13 +94,13 @@ export interface ImportResult {
 }
 
 /**
- * Imports a CSV or Excel file with headers code*, name*, type, status (plus zoho_account, other_zoho_names
- * and description for categories).
- * Rows are matched on code: new codes are added, existing ones updated. Nothing is saved if any row is invalid.
+ * Imports a CSV or Excel file. Cost centres: name*, code, company, type, status, matched on name
+ * (so codes can change). Categories: code*, name*, type, status, zoho_account, other_zoho_names and
+ * description, matched on code. New rows are added, existing ones updated. Nothing is saved if any row is invalid.
  */
 export async function importMastersCsv(actor: Actor, kind: Kind, csv: string | Buffer): Promise<ImportResult> {
   if (!canManageMasters(actor)) throw forbidden();
-  const { columns, rows: csvRows } = readCsv(csv, { required: ['code', 'name'], maxRows: 2000 });
+  const { columns, rows: csvRows } = readCsv(csv, { required: kind === 'centre' ? ['name'] : ['code', 'name'], maxRows: 2000 });
   // Optional columns left out of the file keep what's already saved (new rows get the defaults).
   const keep = (key: string, ...cols: string[]) => (!cols.some((c) => columns.includes(c)) ? [key] : []);
   const untouched = [
@@ -90,13 +110,14 @@ export async function importMastersCsv(actor: Actor, kind: Kind, csv: string | B
   ];
 
   const schema = kind === 'centre' ? centreInput : categoryInput;
-  const rows: { set: Record<string, unknown>; onInsert: Record<string, unknown>; code: string }[] = [];
+  const rows: { set: Record<string, unknown>; onInsert: Record<string, unknown>; key: Record<string, string> }[] = [];
   const errors: ImportResult['errors'] = [];
   const seen = new Set<string>();
   csvRows.forEach(({ row, values: raw }) => {
     const candidate = {
       code: raw.code,
       name: raw.name,
+      company: cell(raw, 'company', 'organisation', 'organization', 'entity'),
       type: normaliseType(kind, raw.type),
       status: raw.status?.trim() ? raw.status.trim().toLowerCase() : undefined,
       ...(kind === 'category' ? { zohoAccount: cell(raw, 'zoho_account', 'zoho_books_account'), description: cell(raw, 'description', 'what_goes_here'), otherZohoNames: cell(raw, 'other_zoho_names', 'zoho_aliases') } : {}),
@@ -106,27 +127,31 @@ export async function importMastersCsv(actor: Actor, kind: Kind, csv: string | B
       errors.push({ row, message: issuesText(result.error.issues) });
       return;
     }
-    if (seen.has(result.data.code)) {
-      errors.push({ row, message: `Code ${result.data.code} appears more than once.` });
+    const key: Record<string, string> = 'nameKey' in result.data ? { nameKey: result.data.nameKey } : { code: result.data.code };
+    const label = 'nameKey' in result.data ? result.data.name : result.data.code;
+    const seenKey = Object.values(key)[0];
+    if (seen.has(seenKey)) {
+      errors.push({ row, message: 'nameKey' in result.data ? `${label} appears more than once.` : `Code ${label} appears more than once.` });
       return;
     }
-    seen.add(result.data.code);
+    seen.add(seenKey);
     const set: Record<string, unknown> = { ...result.data };
     const onInsert: Record<string, unknown> = {};
     for (const k of untouched) {
       onInsert[k] = set[k];
       delete set[k];
     }
-    rows.push({ set, onInsert, code: result.data.code });
+    rows.push({ set, onInsert, key });
   });
   if (errors.length) return { added: 0, updated: 0, errors };
 
   const Model = modelOf(kind);
-  const existing = new Set((await Model.find({ code: { $in: rows.map((r) => r.code) } }).select('code').lean()).map((d) => d.code));
+  const field = kind === 'centre' ? 'nameKey' : 'code';
+  const existing = new Set((await Model.find({ [field]: { $in: rows.map((r) => r.key[field]) } }).select(field).lean()).map((d) => String((d as Record<string, unknown>)[field])));
   if (rows.length) {
-    await Model.bulkWrite(rows.map((r) => ({ updateOne: { filter: { code: r.code }, update: { $set: r.set, $setOnInsert: r.onInsert }, upsert: true } })));
+    await Model.bulkWrite(rows.map((r) => ({ updateOne: { filter: r.key, update: { $set: r.set, $setOnInsert: r.onInsert }, upsert: true } })));
   }
-  const updated = rows.filter((r) => existing.has(r.code)).length;
+  const updated = rows.filter((r) => existing.has(r.key[field])).length;
   const result = { added: rows.length - updated, updated, errors: [] };
   await audit(actor, entityOf(kind), null, 'imported', `Imported ${labelOf(kind)}s: ${result.added} added, ${result.updated} updated`);
   return result;

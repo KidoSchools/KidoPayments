@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { gstOf } from '@/domain/billMath';
-import { TDS_SECTION_LABELS, type TdsSection } from '@/domain/types';
+import { stateName } from '@/domain/gstStates';
+import { COMPANY_LABELS, TDS_SECTION_LABELS, type TdsSection } from '@/domain/types';
 import { currentStepIndex, L2_REASON_TEXT, PROGRESS_STEPS, type L2Reason } from '@/domain/workflow';
 import { formatDate, formatDateTime } from '@/lib/dates';
 import { formatINR } from '@/lib/money';
@@ -76,6 +77,9 @@ export function BillDetails({ d }: { d: BillDetailJson }) {
   const rows: [string, string, number | string | null, number | string | null | undefined, string | undefined][] = [
     ['Vendor', 'vendorName', b.vendorName ?? '', read?.vendorName?.value, read?.vendorName?.confidence],
     ['GSTIN', 'gstin', b.gstin ?? '', read?.gstin?.value, read?.gstin?.confidence],
+    ['Vendor’s state', 'vendorState', stateName(b.vendorState), read?.vendorState?.value ? stateName(read.vendorState.value) : null, read?.vendorState?.confidence],
+    ['Billed to', 'billedTo', b.billedTo ? COMPANY_LABELS[b.billedTo] : 'Not set', read?.billedTo?.value ? COMPANY_LABELS[read.billedTo.value] : null, read?.billedTo?.confidence],
+    ['Bill To GSTIN', 'billedToGstin', b.billedToGstin ?? '', read?.billedToGstin?.value, read?.billedToGstin?.confidence],
     ['Invoice number', 'invoiceNo', b.invoiceNo ?? '', read?.invoiceNo?.value, read?.invoiceNo?.confidence],
     ['Invoice date', 'invoiceDate', formatDate(b.invoiceDate), read?.invoiceDate?.value ? formatDate(read.invoiceDate.value) : null, read?.invoiceDate?.confidence],
   ];
