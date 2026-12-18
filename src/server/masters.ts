@@ -28,17 +28,14 @@ export const centreInput = z
       .transform((s) => s.toUpperCase())
       .default(''),
     company: z.string().trim().optional().nullable(),
+    zohoName: z.string().trim().max(100, 'Keep the Zoho name under 100 characters.').default(''),
     type: z.enum(CENTRE_TYPES).default('centre'),
     status: z.enum(MASTER_STATUSES).default('active'),
   })
-  .transform((d, ctx) => {
-    const company = parseCompany(d.company) ?? companyOfCentreCode(d.code);
-    if (!company) {
-      ctx.addIssue({ code: 'custom', path: ['company'], message: `Say which company it belongs to: ${COMPANY_LABELS.kido} or ${COMPANY_LABELS.amelio}.` });
-      return z.NEVER;
-    }
-    return { ...d, company, nameKey: centreKey(d.name) };
-  });
+  // Null company: none given and the code doesn't say; an existing centre then keeps its own.
+  .transform((d) => ({ ...d, company: parseCompany(d.company) ?? companyOfCentreCode(d.code), nameKey: centreKey(d.name) }));
+
+const COMPANY_MISSING = `Say which company it belongs to: ${COMPANY_LABELS.kido} or ${COMPANY_LABELS.amelio}.`;
 
 export const categoryInput = z.object({
   code,
@@ -73,6 +70,11 @@ export async function saveMaster(actor: Actor, kind: Kind, input: unknown, id?: 
   if (!canManageMasters(actor)) throw forbidden();
   const data = (kind === 'centre' ? centreInput : categoryInput).parse(input);
   const Model = modelOf(kind);
+  if ('nameKey' in data && !data.company) {
+    const current = id ? await CostCentre.findById(id).select('company').lean() : null;
+    if (!current?.company) throw new z.ZodError([{ code: 'custom', path: ['company'], message: COMPANY_MISSING, input: undefined }]);
+    data.company = current.company as typeof data.company;
+  }
   const unique = 'nameKey' in data ? { nameKey: data.nameKey } : { code: data.code };
   const clash = await Model.findOne({ ...unique, ...(id ? { _id: { $ne: id } } : {}) }).lean();
   if (clash) throw conflict('nameKey' in data ? `There’s already a cost centre called ${clash.name}.` : `There’s already a ${labelOf(kind)} with code ${data.code}.`);
@@ -94,7 +96,7 @@ export interface ImportResult {
 }
 
 /**
- * Imports a CSV or Excel file. Cost centres: name*, code, company, type, status, matched on name
+ * Imports a CSV or Excel file. Cost centres: name*, code, company, zoho_name, type, status, matched on name
  * (so codes can change). Categories: code*, name*, type, status, zoho_account, other_zoho_names and
  * description, matched on code. New rows are added, existing ones updated. Nothing is saved if any row is invalid.
  */
@@ -106,11 +108,12 @@ export async function importMastersCsv(actor: Actor, kind: Kind, csv: string | B
   const untouched = [
     ...keep('type', 'type'),
     ...keep('status', 'status'),
+    ...(kind === 'centre' ? [...keep('code', 'code'), ...keep('zohoName', 'zoho_name', 'zoho_tag', 'zoho_books_name')] : []),
     ...(kind === 'category' ? [...keep('zohoAccount', 'zoho_account', 'zoho_books_account'), ...keep('description', 'description', 'what_goes_here'), ...keep('otherZohoNames', 'other_zoho_names', 'zoho_aliases')] : []),
   ];
 
   const schema = kind === 'centre' ? centreInput : categoryInput;
-  const rows: { set: Record<string, unknown>; onInsert: Record<string, unknown>; key: Record<string, string> }[] = [];
+  const rows: { row: number; set: Record<string, unknown>; onInsert: Record<string, unknown>; key: Record<string, string> }[] = [];
   const errors: ImportResult['errors'] = [];
   const seen = new Set<string>();
   csvRows.forEach(({ row, values: raw }) => {
@@ -118,6 +121,7 @@ export async function importMastersCsv(actor: Actor, kind: Kind, csv: string | B
       code: raw.code,
       name: raw.name,
       company: cell(raw, 'company', 'organisation', 'organization', 'entity'),
+      ...(kind === 'centre' ? { zohoName: cell(raw, 'zoho_name', 'zoho_tag', 'zoho_books_name') } : {}),
       type: normaliseType(kind, raw.type),
       status: raw.status?.trim() ? raw.status.trim().toLowerCase() : undefined,
       ...(kind === 'category' ? { zohoAccount: cell(raw, 'zoho_account', 'zoho_books_account'), description: cell(raw, 'description', 'what_goes_here'), otherZohoNames: cell(raw, 'other_zoho_names', 'zoho_aliases') } : {}),
@@ -141,13 +145,19 @@ export async function importMastersCsv(actor: Actor, kind: Kind, csv: string | B
       onInsert[k] = set[k];
       delete set[k];
     }
-    rows.push({ set, onInsert, key });
+    rows.push({ row, set, onInsert, key });
   });
-  if (errors.length) return { added: 0, updated: 0, errors };
 
   const Model = modelOf(kind);
   const field = kind === 'centre' ? 'nameKey' : 'code';
   const existing = new Set((await Model.find({ [field]: { $in: rows.map((r) => r.key[field]) } }).select(field).lean()).map((d) => String((d as Record<string, unknown>)[field])));
+  // A centre whose company the file doesn't give: an existing one keeps its own; a new one needs it.
+  for (const r of rows) {
+    if (kind !== 'centre' || r.set.company || r.onInsert.company) continue;
+    delete r.set.company;
+    if (!existing.has(r.key.nameKey)) errors.push({ row: r.row, message: `company: ${COMPANY_MISSING}` });
+  }
+  if (errors.length) return { added: 0, updated: 0, errors: errors.sort((a, b) => a.row - b.row) };
   if (rows.length) {
     await Model.bulkWrite(rows.map((r) => ({ updateOne: { filter: r.key, update: { $set: r.set, $setOnInsert: r.onInsert }, upsert: true } })));
   }

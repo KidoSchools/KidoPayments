@@ -17,6 +17,11 @@ const schema = z.object({
   ALLOWED_EMAIL_DOMAIN: z.string().default('kidoschools.in'),
   /** Comma-separated emails that become admins the first time they sign in. */
   BOOTSTRAP_ADMIN_EMAILS: z.string().default(''),
+  /** For testing only: "true" lets those first admins approve their own bills, so one person can try the whole flow. Leave off in production. */
+  ALLOW_FIRST_ADMIN_SELF_APPROVAL: z
+    .enum(['true', 'false', ''])
+    .default('false')
+    .transform((v) => v === 'true'),
   /** Comma-separated extra origins allowed to call the API (CORS). The app's own origin is always allowed. */
   ALLOWED_ORIGINS: z.string().default(''),
   GEMINI_API_KEY: z.string().optional(),

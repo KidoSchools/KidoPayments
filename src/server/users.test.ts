@@ -1,3 +1,4 @@
+import { ROLES } from '@/domain/types';
 import { User } from '@/models/User';
 import { AuditLog } from '@/models/Support';
 import { resetTestDb, startTestDb, stopTestDb } from '../../tests/db';
@@ -12,6 +13,44 @@ describe('users service', () => {
   beforeEach(async () => {
     await resetTestDb();
     process.env.BOOTSTRAP_ADMIN_EMAILS = 'boss@kidoschools.in';
+    process.env.ALLOW_FIRST_ADMIN_SELF_APPROVAL = 'false';
+  });
+
+  describe('first admin approving their own bills', () => {
+    const signInBoss = () => signInWithGoogle({ email: 'boss@kidoschools.in', emailVerified: true, name: 'Boss' });
+
+    it('stays off by default: no self approvers, and the actor can’t approve their own bills', async () => {
+      await signInBoss();
+      const u = (await User.findOne({ email: 'boss@kidoschools.in' }).lean())!;
+      expect([u.l1ApproverId ?? null, u.l2ApproverId ?? null]).toEqual([null, null]);
+      const actor = await actorFromToken(await signSession({ sub: String(u._id), email: u.email, name: u.name }));
+      expect(actor?.selfApproval).toBeUndefined();
+    });
+
+    it('when switched on, makes the first admin their own approver and lets them approve their own bills', async () => {
+      process.env.ALLOW_FIRST_ADMIN_SELF_APPROVAL = 'true';
+      await signInBoss();
+      const u = (await User.findOne({ email: 'boss@kidoschools.in' }).lean())!;
+      expect([String(u.l1ApproverId), String(u.l2ApproverId)]).toEqual([String(u._id), String(u._id)]);
+      const actor = await actorFromToken(await signSession({ sub: String(u._id), email: u.email, name: u.name }));
+      expect(actor?.selfApproval).toBe(true);
+      // Saving them in People with themselves as approvers is allowed.
+      const centre = await makeCentre();
+      const saved = await savePerson(actor!, { email: u.email, name: u.name, roles: [...ROLES], baseCostCentreId: String(centre._id), l1ApproverId: String(u._id), l2ApproverId: String(u._id) }, String(u._id));
+      expect(saved.status).toBe('active');
+    });
+
+    it('never applies to anyone other than the first admins', async () => {
+      process.env.ALLOW_FIRST_ADMIN_SELF_APPROVAL = 'true';
+      const admin = actorOf(await makeUser(['admin']));
+      const centre = await makeCentre();
+      const other = await makeUser(['requester', 'approver_l1', 'approver_l2'], { email: 'other@kidoschools.in' });
+      await expect(
+        savePerson(admin, { email: 'other@kidoschools.in', name: 'O', roles: ['requester', 'approver_l1', 'approver_l2'], baseCostCentreId: String(centre._id), l1ApproverId: String(other._id), l2ApproverId: String(other._id) }, String(other._id)),
+      ).rejects.toThrow(/can’t approve their own/);
+      const actor = await actorFromToken(await signSession({ sub: String(other._id), email: other.email, name: other.name }));
+      expect(actor?.selfApproval).toBeUndefined();
+    });
   });
 
   describe('signInWithGoogle', () => {
@@ -33,11 +72,11 @@ describe('users service', () => {
       expect(await User.countDocuments()).toBe(1);
     });
 
-    it('makes bootstrap emails admins on first sign-in', async () => {
+    it('gives bootstrap emails every role on first sign-in', async () => {
       const r = await signInWithGoogle({ email: 'boss@kidoschools.in', emailVerified: true, name: 'Boss' });
       expect(r.outcome).toBe('ok');
       const u = await User.findOne({ email: 'boss@kidoschools.in' }).lean();
-      expect(u?.roles).toEqual(expect.arrayContaining(['admin', 'finance', 'requester']));
+      expect([...(u?.roles ?? [])].sort()).toEqual([...ROLES].sort());
       expect(u?.status).toBe('active');
     });
 

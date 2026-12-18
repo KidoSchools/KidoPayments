@@ -17,6 +17,8 @@ const costCentreSchema = new Schema(
     code: { type: String, trim: true, uppercase: true, default: '' },
     /** The company the centre belongs to; bills for it are booked in that company's books. */
     company: { type: String, enum: COMPANIES },
+    /** The reporting tag option this centre has in Zoho Books, when it differs from the name. Head offices are "Corporate". */
+    zohoName: { type: String, trim: true, default: '' },
     type: { type: String, enum: CENTRE_TYPES, default: 'centre' },
     status: { type: String, enum: MASTER_STATUSES, default: 'active', index: true },
   },

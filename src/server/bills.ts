@@ -562,8 +562,8 @@ export async function billCounts(actor: Actor) {
     Bill.countDocuments({ requesterId: me, status: 'draft' }),
     Bill.countDocuments({ requesterId: me, status: 'sent_back' }),
     Bill.countDocuments({ requesterId: me, status: { $in: ['awaiting_l1', 'awaiting_l2', 'awaiting_finance', 'scheduled'] } }),
-    Bill.countDocuments({ $or: [{ status: 'awaiting_l1', l1ApproverId: me }, { status: 'awaiting_l2', l2ApproverId: me }], requesterId: { $ne: me } }),
-    Bill.countDocuments({ $or: [{ status: 'awaiting_l1', l1ApproverId: me }, { status: 'awaiting_l2', l2ApproverId: me }], requesterId: { $ne: me }, urgent: true }),
+    Bill.countDocuments(waitingFor(actor)),
+    Bill.countDocuments({ ...waitingFor(actor), urgent: true }),
     Bill.countDocuments({ ...visibleFilter(actor), status: 'paid', 'payment.paidAt': { $gte: monthStart } }),
     hasRole(actor, 'finance') ? Bill.countDocuments({ status: 'awaiting_finance' }) : 0,
     hasRole(actor, 'finance') ? Bill.countDocuments({ status: 'scheduled' }) : 0,
@@ -572,10 +572,15 @@ export async function billCounts(actor: Actor) {
   return { drafts, sentBack, inProcess, waitingForMe, urgentForMe, paidThisMonth, financeWaiting, scheduled, financeUrgent, actionNeeded: sentBack + waitingForMe + financeWaiting };
 }
 
+/** Bills waiting for this approver's decision: not their own, unless they may approve their own. */
+function waitingFor(actor: Actor) {
+  const me = toId(actor.id);
+  return { $or: [{ status: 'awaiting_l1', l1ApproverId: me }, { status: 'awaiting_l2', l2ApproverId: me }], ...(actor.selfApproval ? {} : { requesterId: { $ne: me } }) };
+}
+
 /** Bills waiting for this approver, for the Review page. */
 export async function approvalQueue(actor: Actor) {
-  const me = toId(actor.id);
-  const bills = await Bill.find({ $or: [{ status: 'awaiting_l1', l1ApproverId: me }, { status: 'awaiting_l2', l2ApproverId: me }], requesterId: { $ne: me } })
+  const bills = await Bill.find(waitingFor(actor))
     .select('number requesterId status vendorName amounts envelope urgent submittedAt l2Reasons')
     .sort({ urgent: -1, submittedAt: 1 })
     .lean();

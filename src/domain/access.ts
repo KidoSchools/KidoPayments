@@ -3,6 +3,8 @@ import type { BillStatus, Role } from './types';
 export interface Viewer {
   id: string;
   roles: Role[];
+  /** A first admin on a test setup, allowed to approve their own bills. */
+  selfApproval?: boolean;
 }
 
 export interface BillAccessFacts {
@@ -30,9 +32,9 @@ export function canViewBill(v: Viewer, b: BillAccessFacts): boolean {
   return false;
 }
 
-/** The approver whose turn it is may decide, but never on their own bill. */
+/** The approver whose turn it is may decide, but not on their own bill (except a first admin on a test setup). */
 export function canDecide(v: Viewer, b: BillAccessFacts): boolean {
-  if (b.requesterId === v.id) return false;
+  if (b.requesterId === v.id && !v.selfApproval) return false;
   if (b.status === 'awaiting_l1') return b.l1ApproverId === v.id && hasRole(v, 'approver_l1');
   if (b.status === 'awaiting_l2') return b.l2ApproverId === v.id && hasRole(v, 'approver_l2');
   return false;

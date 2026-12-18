@@ -1,13 +1,13 @@
 import { z } from 'zod';
 import { ROLES, type Role } from '@/domain/types';
-import { config, list } from '@/lib/config';
+import { config } from '@/lib/config';
 import { canManageMasters } from '@/domain/access';
 import { badRequest, conflict, forbidden, notFound } from '@/lib/errors';
 import { isValidId, toId } from '@/models/common';
 import { CostCentre } from '@/models/Masters';
 import { User, type UserStatus } from '@/models/User';
 import { audit } from './audit';
-import type { Actor } from './context';
+import { isBootstrapEmail, mayApproveOwnBills, type Actor } from './context';
 
 export interface GoogleProfile {
   email: string;
@@ -21,7 +21,8 @@ export type SignInResult =
   | { outcome: 'pending' }
   | { outcome: 'wrong_domain' };
 
-const BOOTSTRAP_ROLES: Role[] = ['requester', 'finance', 'admin'];
+/** The first admins get every role, so one person can set up and try each part of the app. */
+const BOOTSTRAP_ROLES: Role[] = [...ROLES];
 
 export function isAllowedDomain(email: string, domain = config().ALLOWED_EMAIL_DOMAIN): boolean {
   return email.toLowerCase().endsWith(`@${domain.toLowerCase()}`);
@@ -30,16 +31,14 @@ export function isAllowedDomain(email: string, domain = config().ALLOWED_EMAIL_D
 /**
  * Decides what happens when someone signs in with Google:
  * - Only verified @kidoschools.in accounts get in.
- * - Bootstrap admins (from config) are created / activated as admins.
+ * - Bootstrap admins (from config) are created / activated with every role.
  * - Anyone else unknown is recorded as waiting for a role, so an admin can set them up.
  */
 export async function signInWithGoogle(profile: GoogleProfile): Promise<SignInResult> {
   const email = profile.email.trim().toLowerCase();
   if (!profile.emailVerified || !isAllowedDomain(email)) return { outcome: 'wrong_domain' };
 
-  const isBootstrap = list(config().BOOTSTRAP_ADMIN_EMAILS)
-    .map((e) => e.toLowerCase())
-    .includes(email);
+  const isBootstrap = isBootstrapEmail(email);
   let user = await User.findOne({ email });
 
   if (!user) {
@@ -50,6 +49,12 @@ export async function signInWithGoogle(profile: GoogleProfile): Promise<SignInRe
       status: isBootstrap ? 'active' : 'pending',
       roles: isBootstrap ? BOOTSTRAP_ROLES : [],
     });
+    // On a test setup, a first admin is their own approver at both levels, so they can try the whole flow.
+    if (isBootstrap && mayApproveOwnBills(email)) {
+      user.l1ApproverId = user._id;
+      user.l2ApproverId = user._id;
+      await user.save();
+    }
     await audit(
       null,
       'user',
@@ -108,7 +113,7 @@ async function checkPersonRefs(p: z.infer<typeof personInput>, selfId?: string) 
   ] as const) {
     const id = p[field];
     if (!id) continue;
-    if (id === selfId) throw badRequest('Someone can’t approve their own bills.');
+    if (id === selfId && !mayApproveOwnBills(p.email)) throw badRequest('Someone can’t approve their own bills.');
     const approver = await User.findOne({ _id: id, status: 'active', roles: role }).lean();
     if (!approver) throw badRequest(`The ${role === 'approver_l1' ? 'Level 1' : 'Level 2'} approver must be an active ${role === 'approver_l1' ? 'Approver L1' : 'Approver L2'}.`);
   }

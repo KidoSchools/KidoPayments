@@ -45,6 +45,15 @@ describe('canDecide', () => {
     expect(canDecide(anil, { ...bill('awaiting_l1', 'anil') })).toBe(false);
   });
 
+  it('lets a first admin on a test setup approve their own bill, at their turn only', () => {
+    const tester: Viewer = { id: 'anil', roles: ['requester', 'approver_l1', 'approver_l2'], selfApproval: true };
+    const own = { ...bill('awaiting_l1', 'anil'), l2ApproverId: 'anil' };
+    expect(canDecide(tester, own)).toBe(true);
+    expect(canDecide(tester, { ...own, status: 'awaiting_l2' })).toBe(true);
+    expect(canDecide(tester, { ...own, status: 'awaiting_finance' })).toBe(false);
+    expect(canDecide({ ...tester, roles: ['requester'] }, own)).toBe(false);
+  });
+
   it('needs the approver role as well as the assignment', () => {
     expect(canDecide({ id: 'anil', roles: ['requester'] }, bill('awaiting_l1'))).toBe(false);
   });

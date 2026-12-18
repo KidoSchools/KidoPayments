@@ -13,6 +13,7 @@ export interface MasterJson {
   code: string;
   name: string;
   company?: string;
+  zohoName?: string;
   type: string;
   status: 'active' | 'archived';
   zohoAccount?: string;
@@ -35,7 +36,7 @@ const TYPES: Record<Kind, { value: string; label: string }[]> = {
 };
 
 const TEMPLATE: Record<Kind, string> = {
-  centres: 'name,code,company,type,status\nWTC Brigade,K-25,Kid-O,centre,active\n',
+  centres: 'name,code,company,zoho_name,type,status\nABB Bangalore,K-01,Kid-O,ABB (Kido),centre,active\n',
   categories:
     'code,name,zoho_account,other_zoho_names,description,type,status\nRM,Repairs and maintenance,Repairs & Maintenance,Facility Management & repairs; Repairs and Maintenance,"AC servicing, plumbing, electrical repairs, painting",operating,active\n',
 };
@@ -52,7 +53,7 @@ export function MastersAdmin({ kind, items }: { kind: Kind; items: MasterJson[] 
   const noun = kind === 'centres' ? 'cost centre' : 'cost category';
   const typeLabel = new Map(TYPES[kind].map((t) => [t.value, t.label]));
   const shown = items.filter(
-    (i) => (showArchived || i.status === 'active') && (!q || `${i.code} ${i.name} ${i.description ?? ''}`.toLowerCase().includes(q.toLowerCase())),
+    (i) => (showArchived || i.status === 'active') && (!q || `${i.code} ${i.name} ${i.zohoName ?? ''} ${i.description ?? ''}`.toLowerCase().includes(q.toLowerCase())),
   );
 
   const importCsv = async (file: File) => {
@@ -158,6 +159,7 @@ export function MastersAdmin({ kind, items }: { kind: Kind; items: MasterJson[] 
                   <td data-label="Name" className="strong">
                     {i.name}
                     {kind === 'categories' && i.description && <div className="small muted">{i.description}</div>}
+                    {kind === 'centres' && i.zohoName && <div className="small muted">Zoho: {i.zohoName}</div>}
                   </td>
                   <td data-label="Code">{i.code || '—'}</td>
                   {kind === 'centres' && <td data-label="Company">{COMPANY_LABELS[i.company as keyof typeof COMPANY_LABELS] ?? '—'}</td>}
@@ -193,6 +195,7 @@ function MasterDialog({ kind, item, onClose }: { kind: Kind; item: MasterJson | 
   const [code, setCode] = useState(item?.code ?? '');
   const [name, setName] = useState(item?.name ?? '');
   const [company, setCompany] = useState(item?.company ?? '');
+  const [zohoName, setZohoName] = useState(item?.zohoName ?? '');
   const [type, setType] = useState(item?.type ?? TYPES[kind][0].value);
   const [zoho, setZoho] = useState(item?.zohoAccount ?? '');
   const [description, setDescription] = useState(item?.description ?? '');
@@ -206,7 +209,7 @@ function MasterDialog({ kind, item, onClose }: { kind: Kind; item: MasterJson | 
     setError('');
     setFields({});
     try {
-      const json = { code, name, type, status, ...(kind === 'categories' ? { zohoAccount: zoho, description, otherZohoNames: otherNames } : { company }) };
+      const json = { code, name, type, status, ...(kind === 'categories' ? { zohoAccount: zoho, description, otherZohoNames: otherNames } : { company, zohoName }) };
       if (item) await apiFetch(`/api/masters/${kind}/${item._id}`, { method: 'PUT', json });
       else await apiFetch(`/api/masters/${kind}`, { json });
       toast({ text: `Saved ${kind === 'centres' ? name.trim() : code.toUpperCase()}` });
@@ -250,6 +253,16 @@ function MasterDialog({ kind, item, onClose }: { kind: Kind; item: MasterJson | 
             ))}
           </select>
           {fields.company && <span className="field-error">{fields.company}</span>}
+        </div>
+      )}
+      {kind === 'centres' && (
+        <div className="field">
+          <label htmlFor="m-zoho-name">
+            Name in Zoho Books <span className="optional">(optional)</span>
+          </label>
+          <input id="m-zoho-name" className="input" value={zohoName} onChange={(e) => setZohoName(e.target.value)} aria-invalid={Boolean(fields.zohoName)} placeholder={type === 'head_office' ? 'Corporate' : name} />
+          <span className="field-hint">The reporting tag option bills for this centre are tagged with. Leave blank when it’s the same as the name; head offices are Corporate.</span>
+          {fields.zohoName && <span className="field-error">{fields.zohoName}</span>}
         </div>
       )}
       <div className="fields-grid">

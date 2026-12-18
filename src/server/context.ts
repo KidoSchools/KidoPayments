@@ -1,6 +1,7 @@
 import type { NextRequest } from 'next/server';
 import type { Viewer } from '@/domain/access';
 import type { Role } from '@/domain/types';
+import { config, list } from '@/lib/config';
 import { connectDb } from '@/lib/db';
 import { forbidden, unauthorized } from '@/lib/errors';
 import { SESSION_COOKIE, verifySession } from '@/lib/session';
@@ -11,6 +12,18 @@ export interface Actor extends Viewer {
   email: string;
   name: string;
   baseCostCentreId: string | null;
+}
+
+/** Whether this email is a first admin (from config). */
+export function isBootstrapEmail(email: string): boolean {
+  return list(config().BOOTSTRAP_ADMIN_EMAILS)
+    .map((e) => e.toLowerCase())
+    .includes(email.trim().toLowerCase());
+}
+
+/** A first admin may approve their own bills only when the testing switch is on. */
+export function mayApproveOwnBills(email: string): boolean {
+  return config().ALLOW_FIRST_ADMIN_SELF_APPROVAL && isBootstrapEmail(email);
 }
 
 export async function actorFromToken(token: string | undefined | null): Promise<Actor | null> {
@@ -25,6 +38,7 @@ export async function actorFromToken(token: string | undefined | null): Promise<
     name: user.name,
     roles: (user.roles ?? []) as Role[],
     baseCostCentreId: user.baseCostCentreId ? String(user.baseCostCentreId) : null,
+    ...(mayApproveOwnBills(user.email) ? { selfApproval: true } : {}),
   };
 }
 

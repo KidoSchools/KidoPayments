@@ -54,6 +54,31 @@ describe('masters service', () => {
     });
   });
 
+  it('imports Zoho names for centres, and keeps them when the column is left out', async () => {
+    await importMastersCsv(admin, 'centre', 'name,code,zoho_name\nABB Bangalore,K-01,ABB (Kido)\nWTC Brigade,K-25,\n');
+    const get = async (name: string) => (await CostCentre.findOne({ name }).lean())?.zohoName;
+    expect([await get('ABB Bangalore'), await get('WTC Brigade')]).toEqual(['ABB (Kido)', '']);
+    await importMastersCsv(admin, 'centre', 'name,code,status\nABB Bangalore,K-01,active\n');
+    expect(await get('ABB Bangalore')).toBe('ABB (Kido)');
+    const c = await saveMaster(admin, 'centre', { name: 'Sartorius', code: 'A-17', zohoName: ' Sartorious ' });
+    expect(c.zohoName).toBe('Sartorious');
+  });
+
+  it('updates only the columns a file gives: a name and Zoho name file keeps codes and companies', async () => {
+    await saveMaster(admin, 'centre', { name: 'GE BE', code: 'A-11', type: 'centre' });
+    const r = await importMastersCsv(admin, 'centre', 'name,zoho_name\nge be,GE\n');
+    expect(r).toEqual({ added: 0, updated: 1, errors: [] });
+    // Matched on name regardless of case; the file's spelling is kept.
+    expect(await CostCentre.findOne({ nameKey: 'gebe' }).lean()).toMatchObject({ name: 'ge be', code: 'A-11', company: 'amelio', zohoName: 'GE' });
+    // A new centre still needs its company.
+    const bad = await importMastersCsv(admin, 'centre', 'name,zoho_name\nGE BE,GE\nBrand New,\n');
+    expect(bad.errors).toEqual([{ row: 3, message: expect.stringMatching(/Say which company/) }]);
+    // Editing without a company or code keeps the saved company.
+    const c = await CostCentre.findOne({ nameKey: 'gebe' }).lean();
+    const edited = await saveMaster(admin, 'centre', { name: 'GE BE', code: '', zohoName: 'GE' }, String(c!._id));
+    expect(edited).toMatchObject({ company: 'amelio', code: '' });
+  });
+
   it('saves nothing when any row is invalid', async () => {
     const r = await importMastersCsv(admin, 'centre', 'code,name\nK-1,One\nK-2,\nK-3,one\nX-4,Four\n');
     expect(r.errors.map((e) => e.row)).toEqual([3, 4, 5]);
