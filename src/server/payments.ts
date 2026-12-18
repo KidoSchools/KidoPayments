@@ -1,7 +1,8 @@
 import Papa from 'papaparse';
 import { z } from 'zod';
 import { bankFileRows, centreLabel, paymentDetail, type BankPayment } from '@/domain/bankFile';
-import { gstOf, netPayable, tdsAmount } from '@/domain/billMath';
+import { allocateSplit, checkTotal, gstOf, netPayable, tdsAmount } from '@/domain/billMath';
+import { formatINR } from '@/lib/money';
 import { upcomingRunDates } from '@/domain/paymentRuns';
 import { COMPANIES, COMPANY_LABELS, TDS_SECTIONS, type Company } from '@/domain/types';
 import { config } from '@/lib/config';
@@ -18,7 +19,8 @@ import type { Actor } from './context';
 import { learnFromPaidBills } from './learning';
 import { notifyBill } from './notify';
 import { getSettings } from './settings';
-import { amountsOf } from './tds';
+import { buildSplit } from './billSplit';
+import { amountsOf, tdsPayment } from './tds';
 import { zohoOn } from './zoho';
 
 function assertFinance(actor: Actor) {
@@ -192,6 +194,75 @@ export async function updatePayment(actor: Actor, billId: string, input: z.input
   bill.payment = payment;
   await bill.save();
   if (changes.length) await audit(actor, 'payment', String(bill._id), 'updated', `Changed ${changes.join(', ')} on ${bill.number}`);
+  return bill.toObject();
+}
+
+/** Which centres a bill is charged to, and their shares when split (a single centre's share follows the total). */
+const splitKey = (rows: { costCentreId: unknown; amount?: number | null }[]) =>
+  JSON.stringify(rows.length === 1 ? [String(rows[0].costCentreId)] : rows.map((r) => [String(r.costCentreId), r.amount]));
+
+const paise = z.number().int().min(0);
+export const financeBillEdit = z.object({
+  invoiceNo: z.string().trim().min(1, 'Enter the invoice number.').max(60),
+  invoiceDate: z.coerce.date(),
+  amounts: z.object({ base: paise, cgst: paise, sgst: paise, igst: paise, total: paise.min(1, 'Enter the bill total.') }),
+  categoryId: z.string().refine(isValidId, 'Pick a cost category.'),
+  billedTo: z.enum(COMPANIES),
+  split: z.object({
+    method: z.enum(['single', 'equal', 'pct', 'amount']),
+    rows: z.array(z.object({ costCentreId: z.string().refine(isValidId), pct: z.number().min(0).max(100).optional(), amount: z.number().int().min(0).optional() })).min(1).max(30),
+  }),
+  reason: z.string().trim().min(3, 'Say what you changed and why.').max(500),
+});
+
+/**
+ * Finance corrects an approved bill before it's paid: amounts, invoice, category, Billed To and
+ * cost centres. Works while the bill waits for vendor verification too. TDS and net follow.
+ */
+export async function financeEditBill(actor: Actor, billId: string, input: z.input<typeof financeBillEdit>) {
+  assertFinance(actor);
+  const e = financeBillEdit.parse(input);
+  if (!isValidId(billId)) throw notFound('Bill not found.');
+  const bill = await Bill.findById(billId);
+  if (!bill) throw notFound('Bill not found.');
+  if (bill.status !== 'awaiting_finance') throw conflict('Only approved bills not yet in a bank file can be changed.');
+  const check = checkTotal(e.amounts);
+  if (!check.matches) throw badRequest(`Base and GST add up to ${formatINR(check.parts)}, not the total ${formatINR(e.amounts.total)}.`);
+  if (!(await CostCategory.exists({ _id: e.categoryId, status: 'active' }))) throw badRequest('Pick an active cost category.');
+  const centreIds = [...new Set(e.split.rows.map((r) => r.costCentreId))];
+  if (centreIds.length !== e.split.rows.length) throw badRequest('Each cost centre can only appear once.');
+  if ((await CostCentre.countDocuments({ _id: { $in: centreIds }, status: 'active' })) !== centreIds.length) throw badRequest('Pick active cost centres.');
+  if (e.split.method !== 'single' && !allocateSplit(e.amounts.total, e.split.method, e.split.rows).ok) throw badRequest('The cost centre split doesn’t add up to the bill total.');
+
+  const before = { amounts: amountsOf(bill.amounts), invoiceNo: bill.invoiceNo, invoiceDate: bill.invoiceDate?.toISOString().slice(0, 10), categoryId: String(bill.categoryId ?? ''), billedTo: bill.billedTo, split: splitKey(bill.split?.rows ?? []) };
+  const split = buildSplit(e.amounts.total, e.split);
+  bill.set({ invoiceNo: e.invoiceNo, invoiceDate: startOfDay(e.invoiceDate), amounts: e.amounts, billedTo: e.billedTo, split });
+  const changes: string[] = [];
+  if (JSON.stringify(before.amounts) !== JSON.stringify(e.amounts)) changes.push('amounts');
+  if (before.invoiceNo !== e.invoiceNo || before.invoiceDate !== toISODate(startOfDay(e.invoiceDate))) changes.push('invoice');
+  if (before.billedTo !== e.billedTo) changes.push('billed to');
+  if (before.split !== splitKey(split.rows)) changes.push('cost centres');
+  if (before.categoryId !== e.categoryId) {
+    bill.categoryId = toId(e.categoryId);
+    bill.categoryChangedById = toId(actor.id);
+    bill.categoryChangedByName = actor.name;
+    changes.push('category');
+  }
+  if (!changes.length) return bill.toObject();
+
+  // TDS follows the new base: Finance's own rate is kept, otherwise the vendor's applies again.
+  const payment = { ...(bill.payment ?? {}) } as NonNullable<typeof bill.payment>;
+  if (payment.tdsBy === 'finance') {
+    payment.tdsAmount = tdsAmount(e.amounts.base, payment.tdsRate ?? 0);
+    payment.net = netPayable(amountsOf(e.amounts), payment.tdsAmount);
+  } else {
+    const vendor = bill.vendorId ? await Vendor.findById(bill.vendorId).select('status tdsRates ldc').lean() : null;
+    Object.assign(payment, tdsPayment(vendor, bill));
+  }
+  bill.payment = payment;
+  bill.history.push({ at: new Date(), byId: toId(actor.id), byName: actor.name, action: 'finance_edited', comment: `Changed ${changes.join(', ')}: ${e.reason}` });
+  await bill.save();
+  await audit(actor, 'bill', String(bill._id), 'finance_edited', `Finance changed ${changes.join(', ')} on ${bill.number}: ${e.reason}`);
   return bill.toObject();
 }
 

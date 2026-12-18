@@ -119,6 +119,36 @@ describe('API routes', () => {
     expect((await list.json()).total).toBe(1);
   });
 
+  it('limits the new bill actions to the right people over HTTP', async () => {
+    const { makeVendor } = await import('./factories');
+    const { Bill } = await import('@/models/Bill');
+    const vendor = await makeVendor({ status: 'to_verify', createdBy: team.requester._id });
+    const base = { requesterId: team.requester._id, vendorId: vendor._id, vendorName: 'V', invoiceNo: 'I-1', billedTo: 'kido', amounts: { base: 100_00, cgst: 0, sgst: 0, igst: 0, total: 100_00 }, categoryId: team.category._id, split: { method: 'single', rows: [{ costCentreId: team.centre._id, pct: 100, amount: 100_00 }] } };
+    const rejected = await Bill.create({ ...base, number: 'KB-2026-0101', status: 'rejected' });
+    const approved = await Bill.create({ ...base, number: 'KB-2026-0102', status: 'awaiting_finance' });
+    const action = (id: unknown, name: string, cookie: string, json?: unknown) =>
+      billActionRoute(req(`/api/bills/${id}/${name}`, { method: 'POST', cookie, json }), ctx({ id: String(id), action: name }));
+    const other = await cookieFor(await makeUser(['requester']));
+    const financeCookie = await cookieFor(team.admin);
+
+    expect((await action(rejected._id, 'reopen', other)).status).toBe(404);
+    expect((await action(rejected._id, 'copy', requesterCookie)).status).toBe(200);
+    expect((await action(rejected._id, 'reopen', requesterCookie)).status).toBe(200);
+    const edit = { invoiceNo: 'I-2', invoiceDate: '2026-12-01', amounts: { base: 100_00, cgst: 0, sgst: 0, igst: 0, total: 100_00 }, categoryId: String(team.category._id), billedTo: 'kido', split: { method: 'single', rows: [{ costCentreId: String(team.centre._id) }] }, reason: 'Invoice number' };
+    expect((await action(approved._id, 'finance-edit', requesterCookie, edit)).status).toBe(403);
+    expect((await action(approved._id, 'finance-edit', financeCookie, { ...edit, reason: '' })).status).toBe(400);
+    expect((await action(approved._id, 'finance-edit', financeCookie, edit)).status).toBe(200);
+
+    // The requester fills in their vendor's form over HTTP; Finance's TDS stays out of their reach.
+    const { PUT: vendorPut, GET: vendorGet } = await import('@/app/api/vendors/[id]/route');
+    const vreq = (cookie: string, json?: unknown) => req(`/api/vendors/${vendor._id}`, { method: json ? 'PUT' : 'GET', cookie, json });
+    expect((await vendorGet(vreq(requesterCookie), ctx({ id: String(vendor._id) }))).status).toBe(200);
+    expect((await vendorGet(vreq(other), ctx({ id: String(vendor._id) }))).status).toBe(404);
+    const put = await vendorPut(vreq(requesterCookie, { legalName: 'V Traders', city: 'Pune', tdsRates: [{ categoryId: null, section: '194J', rate: 10 }] }), ctx({ id: String(vendor._id) }));
+    expect(put.status).toBe(200);
+    expect(await put.json()).toMatchObject({ legalName: 'V Traders', city: 'Pune', tdsRates: [], status: 'to_verify' });
+  });
+
   it('returns field errors for bad input', async () => {
     const res = await createBillRoute(req('/api/bills', { method: 'POST', cookie: requesterCookie, json: { invoiceDate: 'not a date' } }), noParams);
     expect(res.status).toBe(400);

@@ -24,6 +24,7 @@ import { readFileFor } from './files';
 import { suggestForBill } from './learning';
 import { notifyBill } from './notify';
 import { getSettings } from './settings';
+import { buildSplit } from './billSplit';
 import { tdsPayment } from './tds';
 import { NOT_READY_TEXT, notReadyReason } from './payments';
 import { addVendorFromBill, canEditVendorDetails } from './vendors';
@@ -157,14 +158,7 @@ export async function saveDraft(actor: Actor, input: BillInput, billId?: string)
   if (data.envelope.mode !== 'none' && data.envelope.approvalId && !(await Approval.exists({ _id: data.envelope.approvalId, kind: data.envelope.mode })))
     throw badRequest('Pick an approval from the list.');
 
-  const total = data.amounts.total ?? 0;
-  const split =
-    data.split.method === 'single'
-      ? { method: 'single', rows: data.split.rows.slice(0, 1).map((r) => ({ costCentreId: toId(r.costCentreId), pct: 100, amount: total })) }
-      : {
-          method: data.split.method,
-          rows: allocateSplit(total, data.split.method, data.split.rows).rows.map((r) => ({ costCentreId: toId(r.costCentreId), pct: r.pct, amount: r.amount })),
-        };
+  const split = buildSplit(data.amounts.total ?? 0, data.split);
 
   const fields = {
     vendorId: data.vendorId ? toId(data.vendorId) : undefined,
@@ -206,6 +200,62 @@ export async function deleteDraft(actor: Actor, billId: string) {
   if (String(bill.requesterId) !== actor.id) throw notFound('Bill not found.');
   if (bill.status !== 'draft') throw conflict('Only drafts can be deleted.');
   await bill.deleteOne();
+}
+
+/**
+ * A rejected bill: the requester opens it again as a draft to correct and resubmit.
+ * It keeps its number and history.
+ */
+export async function reopenBill(actor: Actor, billId: string) {
+  const bill = await loadBill(billId);
+  if (String(bill.requesterId) !== actor.id) throw notFound('Bill not found.');
+  if (bill.status !== 'rejected') throw conflict('Only a rejected bill can be opened again.');
+  bill.history.push(historyEntry(actor, 'reopened', { from: 'rejected', to: 'draft' }));
+  bill.status = 'draft';
+  bill.l1Note = '';
+  await bill.save();
+  await audit(actor, 'bill', String(bill._id), 'reopened', `Opened rejected bill ${bill.number} again to correct it`);
+  return bill.toObject();
+}
+
+/** A new draft with the same details and files as one of the requester's bills (for example a rejected one). */
+export async function copyBill(actor: Actor, billId: string) {
+  if (!hasRole(actor, 'requester')) throw forbidden('Only requesters can upload bills.');
+  const src = await loadBill(billId);
+  if (String(src.requesterId) !== actor.id) throw notFound('Bill not found.');
+  if (src.status === 'draft') throw conflict('This is still a draft: edit it instead.');
+  const year = new Date().getUTCFullYear();
+  const number = formatRef('KB', year, await nextSeq(`KB-${year}`));
+  const o = src.toObject();
+  const copy = await Bill.create({
+    number,
+    requesterId: o.requesterId,
+    status: 'draft',
+    vendorId: o.vendorId,
+    vendorName: o.vendorName,
+    gstin: o.gstin,
+    billedTo: o.billedTo,
+    billedToGstin: o.billedToGstin,
+    vendorState: o.vendorState,
+    invoiceNo: o.invoiceNo,
+    invoiceDate: o.invoiceDate,
+    billDueDate: o.billDueDate,
+    amounts: o.amounts,
+    read: o.read,
+    readAt: o.readAt,
+    categoryId: o.categoryId,
+    categorySuggestion: o.categorySuggestion,
+    split: o.split,
+    envelope: o.envelope,
+    overReason: o.overReason,
+    notes: o.notes,
+    urgent: o.urgent,
+    billFileId: o.billFileId,
+    otherFileIds: o.otherFileIds,
+    history: [historyEntry(actor, 'created', { comment: `Copied from ${src.number}` })],
+  });
+  await audit(actor, 'bill', String(copy._id), 'copied', `Copied ${src.number} to a new draft ${number}`);
+  return copy.toObject();
 }
 
 /* ------------------------------------------------------------------ */
@@ -642,6 +692,9 @@ export async function getBillDetail(actor: Actor, billId: string) {
     can: {
       edit: isRequester && isEditable(facts.status),
       withdraw: isRequester && canWithdraw(facts.status),
+      reopen: isRequester && facts.status === 'rejected',
+      copy: isRequester && facts.status !== 'draft' && hasRole(actor, 'requester'),
+      financeEdit: hasRole(actor, 'finance') && facts.status === 'awaiting_finance',
       decide: canDecide(actor, facts),
       finance: hasRole(actor, 'finance') && ['awaiting_finance', 'scheduled', 'paid'].includes(facts.status),
     },

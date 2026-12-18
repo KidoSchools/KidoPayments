@@ -8,7 +8,12 @@ import type { BillDetailJson } from '@/lib/viewTypes';
 import { getBillDetail } from '@/server/bills';
 import { listMasters } from '@/server/masters';
 import { pageActor, plain } from '@/server/page';
+import { FinanceEditBill } from './FinanceEditBill';
+import { RejectedActions } from './RejectedActions';
 import { WithdrawButton } from './WithdrawButton';
+
+/** Ends a note with a full stop so the sentence after it reads right. */
+const sentence = (s?: string) => (s ? (/[.!?]$/.test(s.trim()) ? s.trim() : `${s.trim()}.`) : '');
 
 export default async function BillPage({ params }: { params: Promise<{ id: string }> }) {
   const me = await pageActor();
@@ -18,7 +23,8 @@ export default async function BillPage({ params }: { params: Promise<{ id: strin
   const d = plain(raw) as unknown as BillDetailJson;
   const b = d.bill;
   const isRequester = b.requesterId === me.id;
-  const categories = d.can.decide ? (await listMasters('category', { activeOnly: true })).map((c) => ({ id: String(c._id), label: c.name, meta: c.code })) : [];
+  const categories = d.can.decide || d.can.financeEdit ? (await listMasters('category', { activeOnly: true })).map((c) => ({ id: String(c._id), label: c.name, meta: c.code })) : [];
+  const centres = d.can.financeEdit ? (await listMasters('centre', { activeOnly: true })).map((c) => ({ id: String(c._id), label: `${c.code} · ${c.name}` })) : [];
   const waitingOn = b.status === 'awaiting_l1' ? d.l1Approver : b.status === 'awaiting_l2' ? d.l2Approver : b.status === 'awaiting_finance' || b.status === 'scheduled' ? 'Finance' : '';
 
   return (
@@ -41,6 +47,8 @@ export default async function BillPage({ params }: { params: Promise<{ id: strin
             </Link>
           )}
           {d.can.withdraw && <WithdrawButton billId={b._id} number={b.number} />}
+          {(d.can.reopen || (d.can.copy && b.status === 'rejected')) && <RejectedActions billId={b._id} number={b.number} reopen={d.can.reopen} copy={d.can.copy} />}
+          {d.can.financeEdit && <FinanceEditBill bill={b} categories={categories} centres={centres} />}
           {d.can.finance && b.status !== 'paid' && (
             <Link className="btn btn-secondary" href={`/payments?bill=${b._id}`}>
               Open in payment run
@@ -63,6 +71,14 @@ export default async function BillPage({ params }: { params: Promise<{ id: strin
         </div>
       )}
 
+      {b.status === 'rejected' && isRequester && (
+        <div className="notice notice-warn">
+          <Icon name="alert" size={18} />
+          <span>
+            <strong>Rejected:</strong> {sentence([...b.history].reverse().find((h) => h.action === 'reject')?.comment) || 'No reason given.'} You can open it again to correct it, or copy it to a new bill.
+          </span>
+        </div>
+      )}
       {d.vendor?.hold && (
         <div className="notice notice-warn">
           <Icon name="alert" size={18} />
@@ -78,7 +94,7 @@ export default async function BillPage({ params }: { params: Promise<{ id: strin
           </span>
         </div>
       )}
-      {!d.vendor?.hold && d.vendor?.canEditDetails && !d.can.finance && (
+      {!d.vendor?.hold && d.vendor?.canEditDetails && !d.can.finance && b.status !== 'rejected' && (
         <div className="notice notice-info row-between" style={{ flexWrap: 'wrap', gap: 8 }}>
           <span className="row" style={{ gap: 8 }}>
             <Icon name="info" size={18} />
