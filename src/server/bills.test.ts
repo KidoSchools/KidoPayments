@@ -201,7 +201,7 @@ describe('bills service', () => {
     });
 
     it('needs L2 above the limit, with a note from L1', async () => {
-      const b = await submitted({ amounts: { base: 1_00_000_00, cgst: 9_000_00, sgst: 9_000_00, igst: 0, total: 1_18_000_00 } });
+      const b = await submitted({ amounts: { base: 5_00_000_00, cgst: 45_000_00, sgst: 45_000_00, igst: 0, total: 5_90_000_00 } });
       expect(b.needsL2).toBe(true);
       expect(b.l2Reasons).toEqual(['over_limit']);
       await expect(decideBill(l1, String(b._id), { decision: 'approve' })).rejects.toThrow(/note/);

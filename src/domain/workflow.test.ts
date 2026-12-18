@@ -5,10 +5,10 @@ describe('level2Reasons', () => {
     expect(level2Reasons({ total: 4_000_200, totalEdited: false, envelopeOverBy: 0 }, DEFAULT_RULES)).toEqual([]);
   });
 
-  it('needs Level 2 above the limit', () => {
-    expect(level2Reasons({ total: 14_260_000, totalEdited: false, envelopeOverBy: 0 }, DEFAULT_RULES)).toEqual([
-      'over_limit',
-    ]);
+  it('needs Level 2 above the limit of 5 lakhs', () => {
+    expect(DEFAULT_RULES.l2Limit).toBe(5_00_000_00);
+    expect(level2Reasons({ total: 5_00_000_01, totalEdited: false, envelopeOverBy: 0 }, DEFAULT_RULES)).toEqual(['over_limit']);
+    expect(level2Reasons({ total: 5_00_000_00, totalEdited: false, envelopeOverBy: 0 }, DEFAULT_RULES)).toEqual([]);
   });
 
   it('needs Level 2 when the bill takes an approval over its amount', () => {

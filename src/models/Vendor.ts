@@ -15,6 +15,9 @@ const tdsRateSchema = new Schema(
   { _id: false },
 );
 
+/** The vendor in one company's Zoho Books, found by "Refresh vendors from Zoho". */
+const zohoLinkSchema = new Schema({ contactId: { type: String, required: true }, name: { type: String, default: '' }, by: { type: String, enum: ['gstin', 'pan', 'name'] } }, { _id: false });
+
 const docSchema = new Schema({ kind: { type: String, enum: VENDOR_DOC_KINDS }, fileId: { type: ObjectId, ref: 'FileObject' } }, { _id: false });
 
 const vendorSchema = new Schema(
@@ -43,6 +46,12 @@ const vendorSchema = new Schema(
     msme: { type: Boolean, default: false },
     documents: { type: [docSchema], default: [] },
     status: { type: String, enum: VENDOR_STATUSES, default: 'to_verify', index: true },
+    /** Where this vendor is in each company's Zoho Books; a bill is only paid or booked once it's there. */
+    zoho: {
+      kido: { type: zohoLinkSchema, default: undefined },
+      amelio: { type: zohoLinkSchema, default: undefined },
+      checkedAt: { type: Date },
+    },
     createdBy: { type: ObjectId, ref: 'User' },
     verifiedBy: { type: ObjectId, ref: 'User' },
     verifiedAt: { type: Date },

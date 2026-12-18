@@ -176,12 +176,29 @@ export function CategoryCentre({ d }: { d: BillDetailJson }) {
   );
 }
 
-export function ApprovalNotesDocs({ d, showL1Note }: { d: BillDetailJson; showL1Note: boolean }) {
+/** The bill and its approval email or PO, with a preview; shown at the top right, as on the upload screen. */
+export function BillDocuments({ d }: { d: BillDetailJson }) {
+  return (
+    <section className="card" aria-labelledby="docs-h">
+      <h2 id="docs-h" className="card-title">
+        The Bill &amp; Documents
+      </h2>
+      <DocTabs files={documentsOf(d)} />
+    </section>
+  );
+}
+
+function documentsOf(d: BillDetailJson) {
+  return [...d.files, ...(d.ledger?.approval.fileIds ?? []).map((id: string, i: number) => ({ id, name: `${d.ledger!.approval.kind === 'po' ? 'PO' : 'Approval email'}${i ? ` ${i + 1}` : ''}`, contentType: 'application/octet-stream', size: 0, isBill: false }))];
+}
+
+/** Earlier approval and notes; documents too unless they're shown separately in BillDocuments. */
+export function ApprovalNotesDocs({ d, showL1Note, docs = true }: { d: BillDetailJson; showL1Note: boolean; docs?: boolean }) {
   const b = d.bill;
   return (
     <section className="card" aria-labelledby="notes-h">
       <h2 id="notes-h" className="card-title">
-        Earlier Approval, Documents &amp; Notes
+        {docs ? <>Earlier Approval, Documents &amp; Notes</> : <>Earlier Approval &amp; Notes</>}
       </h2>
       {d.ledger ? (
         <div className="stack" style={{ gap: 10 }}>
@@ -242,7 +259,7 @@ export function ApprovalNotesDocs({ d, showL1Note }: { d: BillDetailJson; showL1
           <strong>Level 1 note:</strong> {b.l1Note}
         </div>
       )}
-      <DocTabs files={[...d.files, ...(d.ledger?.approval.fileIds ?? []).map((id: string, i: number) => ({ id, name: `${d.ledger!.approval.kind === 'po' ? 'PO' : 'Approval email'}${i ? ` ${i + 1}` : ''}`, contentType: 'application/octet-stream', size: 0, isBill: false }))]} />
+      {docs && <DocTabs files={documentsOf(d)} />}
     </section>
   );
 }

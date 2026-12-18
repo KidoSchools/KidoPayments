@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { ApprovalNotesDocs, BillDetails, BillHeaderLine, CategoryCentre, PaymentCard, Progress } from '@/components/BillView';
+import { ApprovalNotesDocs, BillDetails, BillDocuments, BillHeaderLine, CategoryCentre, PaymentCard, Progress } from '@/components/BillView';
 import { DecisionPanel } from '@/components/DecisionPanel';
 import { Icon } from '@/components/Icon';
 import { StatusPill, UrgentPill } from '@/components/StatusPill';
@@ -65,13 +65,14 @@ export default async function BillPage({ params }: { params: Promise<{ id: strin
 
       <Progress d={d} />
 
-      <div className="grid-main-side">
+      <div className="grid-2">
         <div className="stack-lg">
           <BillDetails d={d} />
           <CategoryCentre d={d} />
-          <ApprovalNotesDocs d={d} showL1Note={!isRequester} />
+          <ApprovalNotesDocs d={d} showL1Note={!isRequester} docs={false} />
         </div>
         <div className="stack-lg">
+          <BillDocuments d={d} />
           {d.can.decide && <DecisionPanel key={b._id} billId={b._id} number={b.number} level={b.status === 'awaiting_l2' ? 2 : 1} needsL2={Boolean(b.needsL2)} l2Reasons={b.l2Reasons ?? []} categories={categories} categoryId={b.categoryId ?? null} />}
           <PaymentCard d={d} />
         </div>

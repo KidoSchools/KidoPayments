@@ -4,7 +4,7 @@ import { config } from '@/lib/config';
 import { canManageMasters } from '@/domain/access';
 import { badRequest, conflict, forbidden, notFound } from '@/lib/errors';
 import { isValidId, toId } from '@/models/common';
-import { CostCentre } from '@/models/Masters';
+import { centreKey, CostCentre } from '@/models/Masters';
 import { User, type UserStatus } from '@/models/User';
 import { audit } from './audit';
 import { isBootstrapEmail, mayApproveOwnBills, type Actor } from './context';
@@ -23,6 +23,8 @@ export type SignInResult =
 
 /** The first admins get every role, so one person can set up and try each part of the app. */
 const BOOTSTRAP_ROLES: Role[] = [...ROLES];
+/** The base cost centre first admins start with. */
+const BOOTSTRAP_CENTRE = 'Kido Corporate';
 
 export function isAllowedDomain(email: string, domain = config().ALLOWED_EMAIL_DOMAIN): boolean {
   return email.toLowerCase().endsWith(`@${domain.toLowerCase()}`);
@@ -65,6 +67,11 @@ export async function signInWithGoogle(profile: GoogleProfile): Promise<SignInRe
   } else if (isBootstrap && user.status !== 'active') {
     user.status = 'active';
     user.roles = [...new Set([...(user.roles as Role[]), ...BOOTSTRAP_ROLES])];
+  }
+  // A first admin without a base cost centre starts at Kido Corporate, once it exists.
+  if (isBootstrap && !user.baseCostCentreId) {
+    const corporate = await CostCentre.findOne({ nameKey: centreKey(BOOTSTRAP_CENTRE), status: 'active' }).select('_id').lean();
+    if (corporate) user.baseCostCentreId = corporate._id;
   }
 
   if (user.status !== 'active') {

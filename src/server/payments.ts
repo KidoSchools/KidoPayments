@@ -18,6 +18,7 @@ import type { Actor } from './context';
 import { learnFromPaidBills } from './learning';
 import { notifyBill } from './notify';
 import { getSettings } from './settings';
+import { zohoOn } from './zoho';
 
 function assertFinance(actor: Actor) {
   if (!actor.roles.includes('finance')) throw forbidden();
@@ -31,12 +32,13 @@ const amountsOf = (a: Partial<Record<keyof Amounts, number | null>> | null | und
   total: a?.total ?? 0,
 });
 
-export type NotReadyReason = 'vendor_not_verified' | 'bank_missing' | 'vendor_blocked' | 'billed_to_missing';
+export type NotReadyReason = 'vendor_not_verified' | 'bank_missing' | 'vendor_blocked' | 'billed_to_missing' | 'vendor_not_in_zoho';
 export const NOT_READY_TEXT: Record<NotReadyReason, string> = {
   vendor_not_verified: 'Vendor not verified',
   bank_missing: 'Bank details missing',
   vendor_blocked: 'Vendor blocked',
   billed_to_missing: 'Billed To not set',
+  vendor_not_in_zoho: 'Vendor not in Zoho Books yet',
 };
 
 export interface RunRow {
@@ -75,7 +77,7 @@ export async function paymentRunOverview(actor: Actor, runDateInput?: string | D
     .lean();
 
   const vendorIds = [...new Set(bills.map((b) => String(b.vendorId)).filter((v) => v !== 'undefined'))];
-  const vendors = new Map((await Vendor.find({ _id: { $in: vendorIds } }).select('legalName status bank').lean()).map((v) => [String(v._id), v]));
+  const vendors = new Map((await Vendor.find({ _id: { $in: vendorIds } }).select('legalName status bank zoho').lean()).map((v) => [String(v._id), v]));
   const centreIds = bills.flatMap((b) => (b.split?.rows ?? []).map((r: { costCentreId: unknown }) => r.costCentreId));
   const centres = new Map((await CostCentre.find({ _id: { $in: centreIds } }).select('code name').lean()).map((c) => [String(c._id), c.name]));
   const cats = new Map((await CostCategory.find({ _id: { $in: bills.map((b) => b.categoryId).filter(Boolean) } }).select('name').lean()).map((c) => [String(c._id), c.name]));
@@ -83,7 +85,7 @@ export async function paymentRunOverview(actor: Actor, runDateInput?: string | D
   const rows: RunRow[] = bills.map((b) => {
     const v = b.vendorId ? vendors.get(String(b.vendorId)) : undefined;
     const a = amountsOf(b.amounts);
-    const notReady: NotReadyReason | null = !v || v.status === 'to_verify' ? 'vendor_not_verified' : v.status === 'blocked' ? 'vendor_blocked' : !v.bank?.account || !v.bank?.ifsc ? 'bank_missing' : !b.billedTo ? 'billed_to_missing' : null;
+    const notReady: NotReadyReason | null = !v || v.status === 'to_verify' ? 'vendor_not_verified' : v.status === 'blocked' ? 'vendor_blocked' : !v.bank?.account || !v.bank?.ifsc ? 'bank_missing' : !b.billedTo ? 'billed_to_missing' : zohoOn(b.billedTo as Company) && !v.zoho?.[b.billedTo as Company]?.contactId ? 'vendor_not_in_zoho' : null;
     const centreRows = b.split?.rows ?? [];
     return {
       id: String(b._id),
@@ -204,6 +206,7 @@ export async function bankUploadFile(actor: Actor, runDate: Date, billIds: strin
     if (!v || v.status !== 'verified' || !v.bank?.account || !v.bank?.ifsc) throw conflict(`${b.number}: the vendor isn’t verified or has no bank details.`);
     const company = b.billedTo as Company | undefined;
     if (!company) throw conflict(`${b.number}: set who it’s billed to (Kid-O or Amelio) first.`);
+    if (zohoOn(company) && !v.zoho?.[company]?.contactId) throw conflict(`${b.number}: the vendor isn’t in ${COMPANY_LABELS[company]}’s Zoho Books yet. Add it there, then refresh vendors from Zoho.`);
     if (!settings.accounts[company]) throw conflict(`The bank account for ${COMPANY_LABELS[company]} isn’t set up. Ask your admin to add it to the app settings.`);
     const billCentres = centreIdsOf(b).flatMap((id) => centres.get(String(id)) ?? []);
     return {

@@ -80,6 +80,18 @@ describe('users service', () => {
       expect(u?.status).toBe('active');
     });
 
+    it('starts first admins at Kido Corporate, once that centre exists', async () => {
+      await signInWithGoogle({ email: 'boss@kidoschools.in', emailVerified: true, name: 'Boss' });
+      expect((await User.findOne({ email: 'boss@kidoschools.in' }).lean())?.baseCostCentreId ?? null).toBeNull();
+      const corporate = await makeCentre({ name: 'Kido Corporate', type: 'head_office', company: 'kido' });
+      await signInWithGoogle({ email: 'boss@kidoschools.in', emailVerified: true, name: 'Boss' });
+      expect(String((await User.findOne({ email: 'boss@kidoschools.in' }).lean())?.baseCostCentreId)).toBe(String(corporate._id));
+      // Someone else signing in does not get it.
+      await makeUser(['requester'], { email: 'a@kidoschools.in', baseCostCentreId: null });
+      await signInWithGoogle({ email: 'a@kidoschools.in', emailVerified: true, name: 'A' });
+      expect((await User.findOne({ email: 'a@kidoschools.in' }).lean())?.baseCostCentreId ?? null).toBeNull();
+    });
+
     it('lets active users in and refuses disabled ones', async () => {
       await makeUser(['requester'], { email: 'a@kidoschools.in' });
       await makeUser(['requester'], { email: 'd@kidoschools.in', status: 'disabled' });

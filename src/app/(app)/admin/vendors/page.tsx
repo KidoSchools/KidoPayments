@@ -2,8 +2,10 @@ import Link from 'next/link';
 import { Icon } from '@/components/Icon';
 import { VENDOR_STATUSES } from '@/models/Vendor';
 import { pageActor, requirePageRole } from '@/server/page';
-import { listVendors, maskAccount } from '@/server/vendors';
+import { COMPANY_SHORT } from '@/domain/billedTo';
+import { listVendors, maskAccount, zohoVendorStatus } from '@/server/vendors';
 import { VendorImport } from './VendorImport';
+import { ZohoRefresh } from './ZohoRefresh';
 
 const STATUS = {
   to_verify: { label: 'To verify', pill: 'pill-warn' },
@@ -17,7 +19,7 @@ export default async function VendorsPage({ searchParams }: { searchParams: Prom
   const sp = await searchParams;
   const status = (VENDOR_STATUSES as readonly string[]).includes(sp.status ?? '') ? sp.status : undefined;
   const q = (sp.q ?? '').slice(0, 100);
-  const vendors = await listVendors({ status, q });
+  const [vendors, zoho] = await Promise.all([listVendors({ status, q }), zohoVendorStatus()]);
 
   return (
     <section className="card" aria-labelledby="vendors-h">
@@ -25,12 +27,15 @@ export default async function VendorsPage({ searchParams }: { searchParams: Prom
         <h2 id="vendors-h" className="card-title" style={{ margin: 0 }}>
           Vendors
         </h2>
-        <Link href="/admin/vendors/new" className="btn btn-primary">
-          <Icon name="plus" size={18} /> Add a vendor
-        </Link>
+        <div className="row" style={{ alignItems: 'flex-start' }}>
+          <ZohoRefresh connected={zoho.connected.length > 0} checkedAt={zoho.checkedAt ? zoho.checkedAt.toISOString() : null} />
+          <Link href="/admin/vendors/new" className="btn btn-primary">
+            <Icon name="plus" size={18} /> Add a vendor
+          </Link>
+        </div>
       </div>
       <p className="small muted" style={{ margin: 0 }}>
-        Only verified vendors with bank details can go into a payment run. Changing a verified vendor’s bank details sends it back for verification.
+        Only verified vendors with bank details can go into a payment run{zoho.connected.length ? ', and only once they’re in the billed-to company’s Zoho Books' : ''}. Changing a verified vendor’s bank details sends it back for verification.{zoho.connected.length ? ' After adding a vendor in Zoho Books, refresh vendors from Zoho.' : ''}
       </p>
       <VendorImport />
       <form method="get" action="/admin/vendors" className="row" role="search" aria-label="Filter vendors">
@@ -58,6 +63,7 @@ export default async function VendorsPage({ searchParams }: { searchParams: Prom
                 <th scope="col">GSTIN / PAN</th>
                 <th scope="col">Bank</th>
                 <th scope="col">Terms</th>
+                {zoho.connected.length > 0 && <th scope="col">Zoho Books</th>}
                 <th scope="col">Status</th>
               </tr>
             </thead>
@@ -73,6 +79,19 @@ export default async function VendorsPage({ searchParams }: { searchParams: Prom
                   <td data-label="GSTIN / PAN">{v.gstin || v.pan || '—'}</td>
                   <td data-label="Bank">{v.bank?.account ? `${maskAccount(v.bank.account)} · ${v.bank.ifsc}` : <span className="muted">Missing</span>}</td>
                   <td data-label="Terms">{v.termsDays != null ? `${v.termsDays} days` : 'Default'}</td>
+                  {zoho.connected.length > 0 && (
+                    <td data-label="Zoho Books">
+                      {!v.zoho?.checkedAt ? (
+                        <span className="muted">Not checked</span>
+                      ) : (
+                        zoho.connected.map((c) => (
+                          <span key={c} className={`pill ${v.zoho?.[c]?.contactId ? 'pill-ok' : 'pill-warn'}`} style={{ marginRight: 4 }} title={v.zoho?.[c]?.name ? `In Zoho as ${v.zoho[c].name}` : `Not in ${COMPANY_SHORT[c]}’s Zoho Books`}>
+                            {COMPANY_SHORT[c]} {v.zoho?.[c]?.contactId ? '✓' : '–'}
+                          </span>
+                        ))
+                      )}
+                    </td>
+                  )}
                   <td data-label="Status">
                     <span className={`pill ${STATUS[v.status as keyof typeof STATUS].pill}`}>{STATUS[v.status as keyof typeof STATUS].label}</span>
                   </td>

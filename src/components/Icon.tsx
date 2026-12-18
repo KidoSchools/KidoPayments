@@ -21,6 +21,7 @@ const PATHS = {
   undo: ['M9 14 4 9l5-5', 'M4 9h10a6 6 0 0 1 0 12h-3'],
   spark: ['M12 3v4M12 17v4M3 12h4M17 12h4', 'M6 6l2 2M16 16l2 2M6 18l2-2M16 8l2-2'],
   user: ['M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z', 'M4 21a8 8 0 0 1 16 0'],
+  refresh: ['M21 12a9 9 0 0 1-15.5 6.2L3 16', 'M3 12a9 9 0 0 1 15.5-6.2L21 8', 'M21 3v5h-5M3 21v-5h5'],
 } as const;
 
 export type IconName = keyof typeof PATHS;

@@ -311,7 +311,7 @@ export function BillForm({ initial, centres, categories, baseCentreId, extractio
       const id = await save();
       await apiFetch(`/api/bills/${id}/submit`, { method: 'POST' });
       toast({ text: `${number || 'Bill'} sent for approval` });
-      router.push(`/bills/${id}`);
+      router.push('/bills');
       router.refresh();
     } catch (e) {
       setError((e as Error).message);

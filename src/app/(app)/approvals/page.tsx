@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { isApprover } from '@/domain/access';
-import { ApprovalNotesDocs, BillDetails, CategoryCentre, Progress } from '@/components/BillView';
+import { ApprovalNotesDocs, BillDetails, BillDocuments, CategoryCentre, Progress } from '@/components/BillView';
 import { DecisionPanel } from '@/components/DecisionPanel';
 import { Icon } from '@/components/Icon';
 import { StatusPill, UrgentPill } from '@/components/StatusPill';
@@ -111,13 +111,14 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
                   </p>
                 </div>
               </div>
-              <div className="grid-main-side">
+              <div className="grid-2">
                 <div className="stack-lg">
                   <BillDetails d={d} />
                   <CategoryCentre d={d} />
-                  <ApprovalNotesDocs d={d} showL1Note />
+                  <ApprovalNotesDocs d={d} showL1Note docs={false} />
                 </div>
                 <div className="stack-lg">
+                  <BillDocuments d={d} />
                   {d.can.decide && (
                     <DecisionPanel
                       key={d.bill._id}

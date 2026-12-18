@@ -1,14 +1,16 @@
 import { z } from 'zod';
 import { canVerifyVendors } from '@/domain/access';
-import { TDS_SECTIONS } from '@/domain/types';
+import { COMPANIES, TDS_SECTIONS, type Company } from '@/domain/types';
 import { vendorNameKey } from '@/domain/vendorName';
 import { cell, issuesText, readCsv, yesNo } from '@/lib/csv';
 import { badRequest, conflict, forbidden, notFound } from '@/lib/errors';
 import { isValidId, toId } from '@/models/common';
 import { CostCategory } from '@/models/Masters';
 import { ENTITY_TYPES, Vendor, VENDOR_DOC_KINDS, VENDOR_STATUSES } from '@/models/Vendor';
+import { findZohoVendor, indexZohoVendors, type ZohoVendorIndex } from '@/domain/zohoVendors';
 import { audit } from './audit';
 import type { Actor } from './context';
+import { listZohoVendors, zohoOn, zohoOrgId } from './zoho';
 
 export const GSTIN_RE = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
 export const PAN_RE = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
@@ -187,6 +189,59 @@ export async function getVendor(id: string) {
   const v = await Vendor.findById(id).lean();
   if (!v) throw notFound('Vendor not found.');
   return v;
+}
+
+export interface ZohoRefreshResult {
+  checkedAt: Date;
+  companies: { company: Company; inZoho: number; found: number; notFound: number }[];
+}
+
+/**
+ * Reads every vendor from each company's Zoho Books and links the app's vendors to them, by GSTIN,
+ * PAN or name. Finance runs this after creating a vendor in Zoho. Only reads from Zoho.
+ */
+export async function refreshVendorsFromZoho(actor: Actor): Promise<ZohoRefreshResult> {
+  if (!canVerifyVendors(actor)) throw forbidden();
+  const companies = COMPANIES.filter((c) => zohoOn(c));
+  if (!companies.length) throw badRequest('Zoho Books isn’t connected yet. Ask your admin to set it up.');
+
+  // Both companies can point at the same organisation (while testing): read it once.
+  const byOrg = new Map<string, Promise<ZohoVendorIndex>>();
+  const indexes = new Map<Company, ZohoVendorIndex>();
+  for (const c of companies) {
+    const org = zohoOrgId(c)!;
+    if (!byOrg.has(org)) byOrg.set(org, listZohoVendors(c).then(indexZohoVendors));
+    indexes.set(c, await byOrg.get(org)!);
+  }
+
+  const checkedAt = new Date();
+  const vendors = await Vendor.find({}).select('legalName gstin pan').lean();
+  const counts = new Map(companies.map((c) => [c, { found: 0, notFound: 0 }]));
+  const ops = vendors.map((v) => {
+    const $set: Record<string, unknown> = { 'zoho.checkedAt': checkedAt };
+    const $unset: Record<string, ''> = {};
+    for (const c of companies) {
+      const found = findZohoVendor(indexes.get(c)!, v);
+      if (found) $set[`zoho.${c}`] = found;
+      else $unset[`zoho.${c}`] = '';
+      counts.get(c)![found ? 'found' : 'notFound']++;
+    }
+    return { updateOne: { filter: { _id: v._id }, update: { $set, ...(Object.keys($unset).length ? { $unset } : {}) } } };
+  });
+  if (ops.length) await Vendor.bulkWrite(ops);
+
+  const result: ZohoRefreshResult = {
+    checkedAt,
+    companies: companies.map((c) => ({ company: c, inZoho: [...new Set([...indexes.get(c)!.byName.values()].flat())].length, ...counts.get(c)! })),
+  };
+  await audit(actor, 'vendor', null, 'zoho_refreshed', `Refreshed vendors from Zoho Books: ${result.companies.map((r) => `${r.company} ${r.found} found, ${r.notFound} not found`).join('; ')}`);
+  return result;
+}
+
+/** When vendors were last checked against Zoho Books, and which companies are connected. */
+export async function zohoVendorStatus() {
+  const last = await Vendor.findOne({ 'zoho.checkedAt': { $exists: true } }).sort({ 'zoho.checkedAt': -1 }).select('zoho.checkedAt').lean();
+  return { connected: COMPANIES.filter((c) => zohoOn(c)), checkedAt: last?.zoho?.checkedAt ?? null };
 }
 
 export async function countVendorsToVerify() {

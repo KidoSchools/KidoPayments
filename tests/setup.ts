@@ -12,3 +12,7 @@ process.env.MONGODB_URI ??= 'mongodb://127.0.0.1:1/placeholder';
 process.env.SMTP_HOST = '';
 process.env.GEMINI_API_KEY = '';
 process.env.GOOGLE_GENAI_USE_VERTEXAI = '';
+// No Zoho Books unless a test sets it up (and stubs fetch).
+process.env.ZOHO_REFRESH_TOKEN = '';
+process.env.ZOHO_KIDO_ORG_ID = '';
+process.env.ZOHO_AMELIO_ORG_ID = '';

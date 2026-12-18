@@ -16,7 +16,7 @@ export interface ApprovalRules {
 }
 
 export const DEFAULT_RULES: ApprovalRules = {
-  l2Limit: 1_00_000_00,
+  l2Limit: 5_00_000_00,
   l2WhenOverEnvelope: true,
   highlightEdits: true,
   l2WhenTotalEdited: false,
