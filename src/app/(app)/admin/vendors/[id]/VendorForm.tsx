@@ -5,7 +5,8 @@ import { useState } from 'react';
 import { Combo } from '@/components/Combo';
 import { Icon } from '@/components/Icon';
 import { useToast } from '@/components/Toast';
-import { TDS_SECTION_LABELS, TDS_SECTIONS, type TdsSection } from '@/domain/types';
+import { COMPANY_SHORT } from '@/domain/billedTo';
+import { TDS_SECTION_LABELS, TDS_SECTIONS, type Company, type TdsSection } from '@/domain/types';
 import { BUSINESS_TYPE_LABELS, onboardingMissing, PAYMENT_TERMS_LABELS, VENDOR_DOC_LABELS, type BusinessType, type PaymentTermsType, type VendorDocKind } from '@/domain/vendorOnboarding';
 import { ApiError, apiFetch, uploadFile } from '@/lib/client';
 import { formatDate } from '@/lib/dates';
@@ -67,14 +68,15 @@ export function VendorForm({
   categories,
   fileNames,
   mode = 'finance',
-  zohoConnected = false,
+  zohoCompanies = [],
   backTo,
 }: {
   vendor: VendorJson | null;
   categories: Option[];
   fileNames: Record<string, string>;
   mode?: 'finance' | 'requester';
-  zohoConnected?: boolean;
+  /** Companies whose Zoho Books is connected. */
+  zohoCompanies?: Company[];
   /** Where to go after verifying (the payment run, when Finance came from a held bill). */
   backTo?: string | null;
 }) {
@@ -226,6 +228,21 @@ export function VendorForm({
     }
   };
 
+  const sendToZoho = async (company: Company) => {
+    if (!v) return;
+    setBusy(true);
+    setError('');
+    try {
+      const r = await apiFetch<{ alreadyThere: boolean }>(`/api/vendors/${v._id}/zoho-send`, { json: { company } });
+      toast({ text: r.alreadyThere ? `Already in ${COMPANY_SHORT[company]}’s Zoho Books: linked to it` : `Added to ${COMPANY_SHORT[company]}’s Zoho Books` });
+      router.refresh();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const addDoc = async (file: File) => {
     setError('');
     try {
@@ -240,6 +257,7 @@ export function VendorForm({
   const statusPill = v ? { to_verify: ['pill-warn', 'To verify'], verified: ['pill-ok', 'Verified'], blocked: ['pill-bad', 'Blocked'] }[v.status] : null;
   const catOptions: Option[] = [{ id: '', label: 'All other categories' }, ...categories];
   const inZoho = Boolean(v?.zoho?.kido?.contactId || v?.zoho?.amelio?.contactId);
+  const notInZoho = zohoCompanies.filter((c) => !v?.zoho?.[c]?.contactId);
   const input = (k: keyof typeof f, label: string, extra: React.InputHTMLAttributes<HTMLInputElement> = {}, errKey: string = k) => (
     <div className="field">
       <label htmlFor={`v-${k}`}>{label}</label>
@@ -262,7 +280,13 @@ export function VendorForm({
         </h2>
         <div className="row">
           {v?.verifiedAt && v.status === 'verified' && <span className="small muted">Verified {formatDate(v.verifiedAt)}</span>}
-          {finance && v && zohoConnected && inZoho && (
+          {finance && v?.status === 'verified' &&
+            notInZoho.map((c) => (
+              <button key={c} type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => sendToZoho(c)}>
+                <Icon name="upload" size={16} /> Send to {COMPANY_SHORT[c]} Zoho
+              </button>
+            ))}
+          {finance && v && zohoCompanies.length > 0 && inZoho && (
             <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={fillFromZoho}>
               <Icon name="refresh" size={16} /> Fill from Zoho
             </button>
@@ -270,6 +294,17 @@ export function VendorForm({
         </div>
       </div>
 
+      {finance && v && zohoCompanies.length > 0 && (
+        <p className="small muted row" style={{ margin: 0, gap: 6 }}>
+          Zoho Books:{' '}
+          {zohoCompanies.map((c) => (
+            <span key={c} className={`pill ${v.zoho?.[c]?.contactId ? 'pill-ok' : 'pill-warn'}`}>
+              {COMPANY_SHORT[c]} {v.zoho?.[c]?.contactId ? '✓' : '–'}
+            </span>
+          ))}
+          {v.status !== 'verified' && notInZoho.length > 0 && <span>Verify the vendor to send it to Zoho Books.</span>}
+        </p>
+      )}
       {!finance && (
         <div className="notice notice-info">
           <Icon name="info" size={18} />

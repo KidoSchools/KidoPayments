@@ -1,4 +1,4 @@
-import { blanksOnly, findZohoVendor, indexZohoVendors, panOfGstin, vendorPatchFromZoho, type ZohoVendor } from './zohoVendors';
+import { blanksOnly, findZohoVendor, indexZohoVendors, panOfGstin, vendorPatchFromZoho, zohoContactBody, type ZohoVendor } from './zohoVendors';
 
 const z = (contactId: string, name: string, over: Partial<ZohoVendor> = {}): ZohoVendor => ({ contactId, name, companyName: '', gstin: '', pan: '', active: true, ...over });
 
@@ -103,5 +103,49 @@ describe('vendor details from Zoho Books', () => {
     const keep = blanksOnly({ bank: { account: '11112222333', ifsc: 'ICIC0000001' } }, patch);
     expect(keep['bank.account']).toBeUndefined();
     expect(keep['bank.ifsc']).toBeUndefined();
+  });
+});
+
+describe('a vendor sent to Zoho Books', () => {
+  const v = {
+    legalName: 'Sample Traders Pvt Ltd',
+    tradeName: 'Sample Traders',
+    gstin: '33abcde1234f1z5',
+    address: '12 MG Road',
+    city: 'Chennai',
+    state: 'Tamil Nadu',
+    pin: '600001',
+    contactName: 'Ravi Kumar S',
+    designation: 'Accounts',
+    phone: '9000000000',
+    accountsEmail: 'acc@sample.in',
+    termsDays: 30,
+    bank: { holder: 'Sample Traders', account: '50100012345678', ifsc: 'hdfc0000001', bankName: 'HDFC Bank' },
+  };
+  const tn = (g: string) => (g.startsWith('33') ? 'TN' : null);
+
+  it('builds the Zoho vendor with GST, place of contact, address and contact person', () => {
+    expect(zohoContactBody(v, tn)).toEqual({
+      contact_name: 'Sample Traders',
+      company_name: 'Sample Traders Pvt Ltd',
+      contact_type: 'vendor',
+      gst_treatment: 'business_gst',
+      gst_no: '33ABCDE1234F1Z5',
+      place_of_contact: 'TN',
+      pan_no: 'ABCDE1234F',
+      payment_terms: 30,
+      billing_address: { address: '12 MG Road', city: 'Chennai', state: 'Tamil Nadu', zip: '600001', country: 'India' },
+      contact_persons: [{ first_name: 'Ravi', last_name: 'Kumar S', email: 'acc@sample.in', mobile: '9000000000', designation: 'Accounts', is_primary_contact: true }],
+    });
+  });
+
+  it('marks a vendor without GST as unregistered, and leaves out what isn’t known', () => {
+    expect(zohoContactBody({ legalName: 'Ravi', pan: 'AAAPR1234C', gstRegistered: false }, tn)).toEqual({
+      contact_name: 'Ravi',
+      company_name: 'Ravi',
+      contact_type: 'vendor',
+      gst_treatment: 'business_none',
+      pan_no: 'AAAPR1234C',
+    });
   });
 });

@@ -195,3 +195,64 @@ export function blanksOnly(existing: Existing, patch: VendorPatch): VendorPatch 
   }
   return out;
 }
+
+/* ------------------------------------------------------------------ */
+/* A Kido Payments vendor as a new Zoho Books vendor                   */
+/* ------------------------------------------------------------------ */
+
+export interface VendorForZoho {
+  legalName: string;
+  tradeName?: string | null;
+  gstin?: string | null;
+  pan?: string | null;
+  gstRegistered?: boolean | null;
+  address?: string | null;
+  city?: string | null;
+  state?: string | null;
+  pin?: string | null;
+  contactName?: string | null;
+  designation?: string | null;
+  phone?: string | null;
+  accountsEmail?: string | null;
+  termsDays?: number | null;
+}
+
+/**
+ * The body for Zoho Books' "create a contact" (vendor). Place of contact is the GSTIN's state,
+ * as Zoho's two-letter code (the vendor's state is the source of supply on its bills).
+ */
+export function zohoContactBody(v: VendorForZoho, stateCodeOfGstin: (gstin: string) => string | null) {
+  const gstin = clean(v.gstin);
+  const registered = v.gstRegistered ?? Boolean(gstin);
+  const [first, ...rest] = t(v.contactName).split(/\s+/).filter(Boolean);
+  const body: Record<string, unknown> = {
+    contact_name: t(v.tradeName) || t(v.legalName),
+    company_name: t(v.legalName),
+    contact_type: 'vendor',
+    gst_treatment: registered && gstin ? 'business_gst' : 'business_none',
+  };
+  if (registered && gstin) {
+    body.gst_no = gstin;
+    const place = stateCodeOfGstin(gstin);
+    if (place) body.place_of_contact = place;
+  }
+  const pan = clean(v.pan) || panOfGstin(gstin);
+  if (pan) body.pan_no = pan;
+  if (v.termsDays != null) body.payment_terms = v.termsDays;
+  if (t(v.address) || t(v.city) || t(v.pin)) {
+    body.billing_address = { address: t(v.address), city: t(v.city), state: t(v.state), zip: t(v.pin), country: 'India' };
+  }
+  if (first || t(v.accountsEmail) || t(v.phone)) {
+    body.contact_persons = [
+      {
+        first_name: first ?? t(v.legalName).slice(0, 100),
+        last_name: rest.join(' '),
+        email: t(v.accountsEmail),
+        mobile: t(v.phone),
+        designation: t(v.designation),
+        is_primary_contact: true,
+      },
+    ];
+  }
+  return body;
+}

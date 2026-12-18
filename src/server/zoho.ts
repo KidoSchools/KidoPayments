@@ -46,15 +46,24 @@ async function accessToken(): Promise<string> {
   return token.value;
 }
 
-/** GET from one company's Zoho Books organisation. */
-export async function zohoGet<T = Record<string, unknown>>(company: Company, path: string, query: Record<string, string> = {}): Promise<T> {
+/** A request to one company's Zoho Books organisation. Writes send a JSON body. */
+export async function zohoRequest<T = Record<string, unknown>>(
+  company: Company,
+  method: 'GET' | 'POST' | 'PUT',
+  path: string,
+  opts: { query?: Record<string, string>; body?: unknown } = {},
+): Promise<T> {
   const org = zohoOrgId(company);
   if (!zohoOn(company) || !org) throw unavailable(NOT_CONNECTED);
-  const url = `${config().ZOHO_API_BASE}${path}?${new URLSearchParams({ organization_id: org, ...query })}`;
+  const url = `${config().ZOHO_API_BASE}${path}?${new URLSearchParams({ organization_id: org, ...(opts.query ?? {}) })}`;
   for (let attempt = 0; attempt < 2; attempt++) {
     let res: Response;
     try {
-      res = await fetch(url, { headers: { Authorization: `Zoho-oauthtoken ${await accessToken()}` } });
+      res = await fetch(url, {
+        method,
+        headers: { Authorization: `Zoho-oauthtoken ${await accessToken()}`, ...(opts.body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+        ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
+      });
     } catch {
       throw unavailable('Zoho Books didn’t answer. Try again in a minute.');
     }
@@ -70,6 +79,11 @@ export async function zohoGet<T = Record<string, unknown>>(company: Company, pat
     return body;
   }
   throw unavailable(NOT_CONNECTED);
+}
+
+/** GET from one company's Zoho Books organisation. */
+export function zohoGet<T = Record<string, unknown>>(company: Company, path: string, query: Record<string, string> = {}): Promise<T> {
+  return zohoRequest<T>(company, 'GET', path, { query });
 }
 
 interface ZohoContact {

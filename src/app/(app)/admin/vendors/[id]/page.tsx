@@ -30,7 +30,7 @@ export default async function VendorPage({ params, searchParams }: { params: Pro
         vendor={vendor ? (plain(vendor) as unknown as VendorJson) : null}
         categories={categories.map((c) => ({ id: String(c._id), label: c.name, meta: c.code }))}
         fileNames={Object.fromEntries(files.map((f) => [String(f._id), f.name]))}
-        zohoConnected={zoho.connected.length > 0}
+        zohoCompanies={zoho.connected}
         backTo={backTo}
       />
     </>

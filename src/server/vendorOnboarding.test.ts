@@ -15,6 +15,7 @@ import {
   refreshVendorsFromZoho,
   saveVendor,
   saveVendorDetails,
+  sendVendorToZoho,
   setVendorStatus,
 } from './vendors';
 import { resetZohoToken } from './zoho';
@@ -24,15 +25,22 @@ const KIDO_ORG = '111';
 const AMELIO_ORG = '222';
 const BANK = { holder: 'Sample Traders', account: '50100012345678', ifsc: 'HDFC0000001' };
 
+const sent: { org: string | null; body: Record<string, unknown> }[] = [];
+
 /** A fake Zoho Books: token, vendor lists per organisation and one vendor's full record. */
 function fakeZoho(vendorsByOrg: Record<string, Record<string, unknown>[]>, details: Record<string, Record<string, unknown>> = {}) {
   const calls: string[] = [];
+  sent.length = 0;
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (input: string | URL) => {
+    vi.fn(async (input: string | URL, init?: RequestInit) => {
       const url = new URL(String(input));
       calls.push(url.pathname);
       if (url.pathname === '/oauth/v2/token') return Response.json({ access_token: 'test-access', expires_in: 3600 });
+      if (init?.method === 'POST' && url.pathname.endsWith('/contacts')) {
+        sent.push({ org: url.searchParams.get('organization_id'), body: JSON.parse(String(init.body)) });
+        return Response.json({ code: 0, contact: { contact_id: 'new1', contact_name: JSON.parse(String(init.body)).contact_name } });
+      }
       const one = url.pathname.match(/\/contacts\/([^/]+)$/);
       if (one) return Response.json({ code: 0, contact: details[one[1]] ?? {} });
       return Response.json({ code: 0, contacts: vendorsByOrg[url.searchParams.get('organization_id') ?? ''] ?? [], page_context: { has_more_page: false } });
@@ -203,6 +211,29 @@ describe('vendor onboarding and verification', () => {
     const again = await refreshVendorsFromZoho(finance);
     expect(again.added).toBe(0);
     expect((await Vendor.findById(metro._id).lean())!.zoho).toMatchObject({ kido: { contactId: 'k2' }, amelio: { contactId: 'a1' } });
+  });
+
+  it('sends a verified vendor to a company’s Zoho Books, or links it when Zoho already has it', async () => {
+    connectZoho();
+    fakeZoho({ [AMELIO_ORG]: [{ contact_id: 'a7', contact_name: 'Metro Caterers LLP', gst_no: '29AAAFM1234B1Z1', status: 'active' }] });
+    const fresh = await makeVendor({ legalName: 'Sample Traders Pvt Ltd', gstin: '33ABCDE1234F1Z5', city: 'Chennai', bank: BANK, termsDays: 30 });
+    const r = await sendVendorToZoho(finance, String(fresh._id), 'kido');
+    expect(r).toEqual({ company: 'kido', contactId: 'new1', alreadyThere: false });
+    expect(sent).toHaveLength(1);
+    expect(sent[0].org).toBe(KIDO_ORG);
+    expect(sent[0].body).toMatchObject({ contact_type: 'vendor', company_name: 'Sample Traders Pvt Ltd', gst_no: '33ABCDE1234F1Z5', gst_treatment: 'business_gst', place_of_contact: 'TN', payment_terms: 30 });
+    // Bank details never go to Zoho.
+    expect(JSON.stringify(sent[0].body)).not.toContain(BANK.account);
+    expect((await Vendor.findById(fresh._id).lean())!.zoho?.kido).toMatchObject({ contactId: 'new1', by: 'app' });
+    await expect(sendVendorToZoho(finance, String(fresh._id), 'kido')).rejects.toThrow(/already in/);
+
+    const known = await makeVendor({ legalName: 'Metro Caterers', gstin: '29AAAFM1234B1Z1' });
+    expect(await sendVendorToZoho(finance, String(known._id), 'amelio')).toMatchObject({ contactId: 'a7', alreadyThere: true });
+    expect(sent).toHaveLength(1);
+
+    const unverified = await makeVendor({ status: 'to_verify' });
+    await expect(sendVendorToZoho(finance, String(unverified._id), 'kido')).rejects.toThrow(/Verify the vendor first/);
+    await expect(sendVendorToZoho(requester, String(fresh._id), 'amelio')).rejects.toThrow();
   });
 
   it('fills one vendor from Zoho on request, and explains when it isn’t linked', async () => {

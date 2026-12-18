@@ -3,17 +3,18 @@ import { canVerifyVendors } from '@/domain/access';
 import { COMPANIES, TDS_SECTIONS, type Company } from '@/domain/types';
 import { vendorNameKey } from '@/domain/vendorName';
 import { cell, issuesText, readCsv, yesNo } from '@/lib/csv';
-import { badRequest, conflict, forbidden, notFound } from '@/lib/errors';
+import { badRequest, conflict, forbidden, notFound, unavailable } from '@/lib/errors';
 import { isValidId, toId } from '@/models/common';
 import { CostCategory } from '@/models/Masters';
 import { BUSINESS_TYPES, ENTITY_TYPES, PAYMENT_TERMS_TYPES, Vendor, VENDOR_DOC_KINDS, VENDOR_STATUSES } from '@/models/Vendor';
 import { Bill } from '@/models/Bill';
 import { entityOfBusiness, onboardingMissing } from '@/domain/vendorOnboarding';
-import { blanksOnly, findZohoVendor, indexZohoVendors, panOfGstin, vendorPatchFromZoho, type ZohoLink, type ZohoVendor } from '@/domain/zohoVendors';
+import { blanksOnly, findZohoVendor, indexZohoVendors, panOfGstin, vendorPatchFromZoho, zohoContactBody, type VendorForZoho, type ZohoLink, type ZohoVendor } from '@/domain/zohoVendors';
 import { audit } from './audit';
 import type { Actor } from './context';
 import { applyVendorTds } from './tds';
-import { getZohoContact, listZohoVendors, zohoOn, zohoOrgId } from './zoho';
+import { getZohoContact, listZohoVendors, zohoOn, zohoOrgId, zohoRequest } from './zoho';
+import { stateOfGstin } from '@/domain/gstStates';
 
 export const GSTIN_RE = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
 export const PAN_RE = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
@@ -430,6 +431,52 @@ export async function refreshVendorDetailsFromZoho(actor: Actor, id: string) {
   const changed = await fillFromZoho(v as unknown as Parameters<typeof fillFromZoho>[0], companies);
   await audit(actor, 'vendor', id, 'zoho_details', `Filled in details for ${v.legalName} from Zoho Books`);
   return { changed };
+}
+
+export interface SendToZohoResult {
+  company: Company;
+  contactId: string;
+  /** Already in Zoho (found by GSTIN, PAN or name), so linked rather than created. */
+  alreadyThere: boolean;
+}
+
+/**
+ * Finance sends a verified vendor to a company's Zoho Books, so its bills can be booked there
+ * without anyone typing it in Zoho. If Zoho already has the vendor it's linked instead.
+ * Bank details stay in Kido Payments: Zoho's API only takes US (ACH) bank accounts.
+ */
+export async function sendVendorToZoho(actor: Actor, id: string, company: Company): Promise<SendToZohoResult> {
+  if (!canVerifyVendors(actor)) throw forbidden();
+  if (!zohoOn(company)) throw badRequest('Zoho Books isn’t connected for that company yet. Ask your admin to set it up.');
+  const v = await getVendor(id);
+  if (v.status !== 'verified') throw badRequest('Verify the vendor first, so only checked details go to Zoho Books.');
+  if (v.zoho?.[company]?.contactId) throw conflict('This vendor is already in that company’s Zoho Books.');
+
+  const existing = findZohoVendor(indexZohoVendors(await listZohoVendors(company)), v);
+  let contactId: string;
+  let name: string;
+  let alreadyThere = false;
+  if (existing) {
+    ({ contactId, name } = existing);
+    alreadyThere = true;
+  } else {
+    const r = await zohoRequest<{ contact?: { contact_id?: string; contact_name?: string } }>(company, 'POST', '/contacts', {
+      body: zohoContactBody(v as unknown as VendorForZoho, (g) => stateOfGstin(g)?.code ?? null),
+    });
+    if (!r.contact?.contact_id) throw unavailable('Zoho Books didn’t return the new vendor. Refresh vendors from Zoho before trying again.');
+    contactId = String(r.contact.contact_id);
+    name = r.contact.contact_name ?? v.legalName;
+  }
+  await Vendor.updateOne({ _id: v._id }, { $set: { [`zoho.${company}`]: { contactId, name, by: alreadyThere ? 'gstin' : 'app' }, 'zoho.checkedAt': new Date() } });
+
+  await audit(
+    actor,
+    'vendor',
+    id,
+    'sent_to_zoho',
+    `${alreadyThere ? 'Linked' : 'Sent'} ${v.legalName} ${alreadyThere ? 'to its vendor in' : 'to'} ${company}'s Zoho Books`,
+  );
+  return { company, contactId, alreadyThere };
 }
 
 /** When vendors were last checked against Zoho Books, and which companies are connected. */
