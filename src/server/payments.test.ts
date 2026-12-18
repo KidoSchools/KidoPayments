@@ -8,7 +8,7 @@ import { resetTestDb, startTestDb, stopTestDb } from '../../tests/db';
 import { actorOf, makeCentre, makeTeam, makeUser, makeVendor } from '../../tests/factories';
 import type { Actor } from './context';
 import { setSender } from './notify';
-import { bankUploadFile, markPaid, matchBankConfirmation, paymentRunOverview, updatePayment } from './payments';
+import { bankUploadFile, markPaid, paymentRunOverview, updatePayment } from './payments';
 
 describe('payments service', () => {
   let finance: Actor;
@@ -94,14 +94,10 @@ describe('payments service', () => {
     ]);
     expect((await Bill.findById(b._id))?.status).toBe('scheduled');
 
-    const match = await matchBankConfirmation(finance, 'Reference,UTR,Status\nKB-2026-0001 Sharma,HDFCN52026110612345,Success\nKB-2026-9999,X1,Success\n');
-    expect(match.matches).toEqual([{ billId: String(b._id), number: 'KB-2026-0001', utr: 'HDFCN52026110612345' }]);
-    expect(match.unmatched).toEqual(['KB-2026-9999']);
-
-    await markPaid(finance, { paidOn: '2026-11-10', bills: match.matches.map((m) => ({ billId: m.billId, utr: m.utr })) });
+    await markPaid(finance, { paidOn: '2026-11-10', bills: [{ billId: String(b._id), utr: 'HDFCN52026110612345' }] });
     const paid = await Bill.findById(b._id).lean();
     expect(paid?.status).toBe('paid');
-    expect(paid?.payment?.utr).toBe('HDFCN52026110612345');
+    expect(paid?.payment).toMatchObject({ utr: 'HDFCN52026110612345', utrFrom: 'finance' });
     expect(paid?.payment?.paidToAccount).toBe('9012');
     // The paid bill's final category is learned from.
     expect(await CategoryExample.findOne({ billId: b._id }).lean()).toMatchObject({ source: 'bill', categoryId: team.category._id, vendorKey: 'sharma' });
@@ -139,9 +135,5 @@ describe('payments service', () => {
     await Vendor.updateOne({ _id: vendorId }, { status: 'to_verify' });
     await expect(bankUploadFile(finance, runDate, [String(b._id)])).rejects.toThrow(/verified/);
     await expect(markPaid(finance, { paidOn: '2026-11-10', bills: [{ billId: String(b._id), utr: 'UTR12345' }] })).rejects.toThrow(/scheduled/);
-  });
-
-  it('needs reference and UTR columns in the bank confirmation', async () => {
-    await expect(matchBankConfirmation(finance, 'a,b\n1,2')).rejects.toThrow(/UTR/);
   });
 });

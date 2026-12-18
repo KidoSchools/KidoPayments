@@ -46,7 +46,7 @@ async function accessToken(): Promise<string> {
   return token.value;
 }
 
-/** A request to one company's Zoho Books organisation. Writes send a JSON body. */
+/** A request to one company's Zoho Books organisation. Writes send a JSON body, or a form for file uploads. */
 export async function zohoRequest<T = Record<string, unknown>>(
   company: Company,
   method: 'GET' | 'POST' | 'PUT',
@@ -56,13 +56,14 @@ export async function zohoRequest<T = Record<string, unknown>>(
   const org = zohoOrgId(company);
   if (!zohoOn(company) || !org) throw unavailable(NOT_CONNECTED);
   const url = `${config().ZOHO_API_BASE}${path}?${new URLSearchParams({ organization_id: org, ...(opts.query ?? {}) })}`;
+  const form = opts.body instanceof FormData;
   for (let attempt = 0; attempt < 2; attempt++) {
     let res: Response;
     try {
       res = await fetch(url, {
         method,
-        headers: { Authorization: `Zoho-oauthtoken ${await accessToken()}`, ...(opts.body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
-        ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
+        headers: { Authorization: `Zoho-oauthtoken ${await accessToken()}`, ...(opts.body !== undefined && !form ? { 'Content-Type': 'application/json' } : {}) },
+        ...(opts.body !== undefined ? { body: form ? (opts.body as FormData) : JSON.stringify(opts.body) } : {}),
       });
     } catch {
       throw unavailable('Zoho Books didn’t answer. Try again in a minute.');

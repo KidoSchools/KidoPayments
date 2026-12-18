@@ -106,9 +106,20 @@ const billSchema = new Schema(
       /** Who set the TDS: worked out from the vendor, or typed by Finance on this bill. */
       tdsBy: { type: String, enum: ['vendor', 'finance'] },
       utr: { type: String },
+      /** Where the UTR came from: Zoho Books (the payment recorded there) or typed by Finance. */
+      utrFrom: { type: String, enum: ['zoho', 'finance'] },
       paidAt: { type: Date },
       paidToAccount: { type: String },
       scheduledAt: { type: Date },
+    },
+
+    /** The bill in Zoho Books, once Finance has booked it there. */
+    zoho: {
+      company: { type: String, enum: COMPANIES },
+      billId: { type: String },
+      bookedAt: { type: Date },
+      /** Zoho's total for the bill (after TDS), in paise, to compare with our net payable. */
+      total: { type: Number },
     },
 
     history: { type: [historySchema], default: [] },
@@ -118,6 +129,7 @@ const billSchema = new Schema(
 billSchema.index({ vendorId: 1, invoiceNo: 1 });
 billSchema.index({ 'envelope.approvalId': 1 });
 billSchema.index({ status: 1, 'payment.runDate': 1 });
+billSchema.index({ 'zoho.billId': 1 }, { sparse: true });
 
 export type BillDoc = InferSchemaType<typeof billSchema> & { _id: Id; createdAt: Date; updatedAt: Date };
 export const Bill = modelFor('Bill', billSchema);

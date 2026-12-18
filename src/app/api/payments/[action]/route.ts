@@ -3,8 +3,9 @@ import { isValidId } from '@/models/common';
 import { toISODate } from '@/lib/dates';
 import { notFound } from '@/lib/errors';
 import { jsonBody, readJson } from '@/lib/http';
-import { api, formFile, query } from '@/server/api';
-import { bankUploadFile, markPaid, matchBankConfirmation, paymentRunOverview, type markPaidInput } from '@/server/payments';
+import { api, query } from '@/server/api';
+import { bankUploadFile, markPaid, paymentRunOverview, type markPaidInput } from '@/server/payments';
+import { bookBillsInZoho, refreshUtrsFromZoho, runBillIds } from '@/server/zohoBooking';
 
 export const dynamic = 'force-dynamic';
 
@@ -14,9 +15,14 @@ export const GET = api<{ action: string }>(async ({ req, actor, params }) => {
   return paymentRunOverview(actor, query(req).date || null);
 });
 
-const bankFileInput = z.object({ runDate: z.coerce.date(), billIds: z.array(z.string().refine(isValidId)).min(1) });
+const bankFileInput = z.object({
+  runDate: z.coerce.date(),
+  billIds: z.array(z.string().refine(isValidId)).min(1),
+});
 
-/** POST bank-file | confirmation | paid */
+const runInput = z.object({ runDate: z.coerce.date() });
+
+/** POST bank-file | paid | zoho-book (book the run's bills in Zoho Books) | zoho-utr (read UTRs from Zoho Books) */
 export const POST = api<{ action: string }>(async ({ req, actor, params }) => {
   switch (params.action) {
     case 'bank-file': {
@@ -30,10 +36,12 @@ export const POST = api<{ action: string }>(async ({ req, actor, params }) => {
         },
       });
     }
-    case 'confirmation': {
-      const { file } = await formFile(req);
-      return matchBankConfirmation(actor, file.data.toString('utf8'));
+    case 'zoho-book': {
+      const { runDate } = await readJson(req, runInput);
+      return bookBillsInZoho(actor, await runBillIds(runDate));
     }
+    case 'zoho-utr':
+      return refreshUtrsFromZoho(actor);
     case 'paid':
       return markPaid(actor, await jsonBody<z.input<typeof markPaidInput>>(req));
     default:

@@ -52,6 +52,8 @@ const schema = z.object({
   ZOHO_REFRESH_TOKEN: z.string().optional(),
   ZOHO_KIDO_ORG_ID: z.string().optional(),
   ZOHO_AMELIO_ORG_ID: z.string().optional(),
+  /** Shared with Cloud Scheduler: lets the daily job read UTRs from Zoho Books. Leave empty to turn the job off. */
+  JOB_SECRET: z.string().min(32, 'JOB_SECRET must be at least 32 characters').optional().or(z.literal('')),
 });
 
 export type AppConfig = z.infer<typeof schema>;
