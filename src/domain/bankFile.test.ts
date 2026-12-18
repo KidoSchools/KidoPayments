@@ -1,30 +1,30 @@
 import { bankFileRows, centreLabel, paymentDetail, PAYMENT_DETAIL_MAX } from './bankFile';
 
 describe('bank file', () => {
-  const settings = { ifscPrefix: 'UTIB', accounts: { kido: '920020051155613', amelio: '924020025760623' } };
+  const settings = { ifscPrefix: 'UTIB', accounts: { kido: '900000000000001', amelio: '900000000000002' } };
   const runDate = new Date(Date.UTC(2026, 11, 7));
 
   it('matches the Axis template row, with no header', () => {
     const rows = bankFileRows(
       runDate,
-      [{ company: 'amelio', net: 149_319_00, holder: ' Sakthi  Electronics ', account: '99998846200516', ifsc: 'hdfc0001587', detail: 'Corporate - Rent for Nov 26 - As per Agreement' }],
+      [{ company: 'amelio', net: 149_319_00, holder: ' Sample  Traders ', account: '50100012345678', ifsc: 'hdfc0000001', detail: 'Corporate - Rent for Nov 26 - As per Agreement' }],
       settings,
     );
-    expect(rows).toEqual([['N', 149319, runDate, 'Sakthi Electronics', '99998846200516', 'Corporate - Rent for Nov 26 - As per Agreement', '', '924020025760623', '0712202601', 'HDFC0001587', 11]]);
+    expect(rows).toEqual([['N', 149319, runDate, 'Sample Traders', '50100012345678', 'Corporate - Rent for Nov 26 - As per Agreement', '', '900000000000002', '0712202601', 'HDFC0000001', 11]]);
   });
 
   it('marks Axis vendors as within the bank, rounds to whole rupees and numbers the rows', () => {
     const rows = bankFileRows(
       runDate,
       [
-        { company: 'kido', net: 1_000_49, holder: 'A', account: '1', ifsc: 'UTIB0005928', detail: 'x' },
+        { company: 'kido', net: 1_000_49, holder: 'A', account: '1', ifsc: 'UTIB0000001', detail: 'x' },
         { company: 'kido', net: 1_000_50, holder: 'B', account: '2', ifsc: 'ICIC0000001', detail: 'y' },
       ],
       settings,
     );
     expect(rows.map((r) => [r[0], r[1], r[7], r[8], r[10]])).toEqual([
-      ['I', 1000, '920020051155613', '0712202601', 10],
-      ['N', 1001, '920020051155613', '0712202602', 11],
+      ['I', 1000, '900000000000001', '0712202601', 10],
+      ['N', 1001, '900000000000001', '0712202602', 11],
     ]);
   });
 
