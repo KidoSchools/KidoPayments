@@ -70,7 +70,8 @@ describe('payments service', () => {
     expect(o.inRun.map((r) => r.number)).toEqual(['KB-2026-0001']);
     expect(o.summary).toMatchObject({ bills: 1, base: 33_900_00, gst: 6_102_00, tds: 678_00, net: 39_324_00 });
     const notIn = Object.fromEntries(o.notInRun.map((r) => [r.number, r.notReady]));
-    expect(notIn).toEqual({ 'KB-2026-0002': 'vendor_not_verified', 'KB-2026-0003': null });
+    // A vendor to verify with no bank details says so: that's what Finance has to collect.
+    expect(notIn).toEqual({ 'KB-2026-0002': 'bank_missing', 'KB-2026-0003': null });
   });
 
   it('recalculates TDS and net when Finance changes the rate', async () => {
@@ -109,8 +110,8 @@ describe('payments service', () => {
   it('pays each bill from its company account and marks Axis vendors as within the bank', async () => {
     const axis = await makeVendor({ bank: { holder: 'Axis Vendor', account: '  9170 1002 3456  ', ifsc: 'utib0000123' } });
     const kidoCentre = await makeCentre({ code: 'K-26', name: 'Kido Corporate', type: 'head_office' });
-    const a = await approvedBill('KB-2026-0001', { billedTo: 'kido', vendorId: axis._id, split: { method: 'single', rows: [{ costCentreId: kidoCentre._id, pct: 100, amount: 40_002_00 }] }, payment: { runDate, net: 39_324_49 } });
-    const b = await approvedBill('KB-2026-0002', { payment: { runDate, net: 10_000_50 } });
+    const a = await approvedBill('KB-2026-0001', { billedTo: 'kido', vendorId: axis._id, split: { method: 'single', rows: [{ costCentreId: kidoCentre._id, pct: 100, amount: 40_002_00 }] }, payment: { runDate, net: 39_324_49, tdsSection: '194C' } });
+    const b = await approvedBill('KB-2026-0002', { payment: { runDate, net: 10_000_50, tdsSection: 'none' } });
     const rows = readXlsx(await bankUploadFile(finance, runDate, [String(b._id), String(a._id)]));
     // Sorted by bill number; serials count up within the file.
     expect(rows.map((r) => [r[0], r[1], r[4], r[5].split(' - ')[0], r[7], r[8].slice(-2), r[10]])).toEqual([

@@ -10,10 +10,15 @@ import { apiFetch } from '@/lib/client';
 import { formatDateTime } from '@/lib/dates';
 
 interface Result {
+  added: number;
+  detailed: number;
   companies: { company: Company; inZoho: number; found: number; notFound: number }[];
 }
 
-/** Re-reads vendors from Zoho Books, so bills for vendors Finance just created there can go ahead. */
+/**
+ * Reads vendors from Zoho Books: links the ones here, adds the ones that aren't, and fills empty
+ * details for vendors that bills are waiting on.
+ */
 export function ZohoRefresh({ connected, checkedAt }: { connected: boolean; checkedAt: string | null }) {
   const router = useRouter();
   const toast = useToast();
@@ -25,7 +30,12 @@ export function ZohoRefresh({ connected, checkedAt }: { connected: boolean; chec
     setError('');
     try {
       const r = await apiFetch<Result>('/api/vendors/zoho-refresh', { method: 'POST' });
-      toast({ text: `Vendors refreshed from Zoho: ${r.companies.map((c) => `${COMPANY_SHORT[c.company]} ${c.found} found${c.notFound ? `, ${c.notFound} not in Zoho` : ''}`).join(' · ')}` });
+      const parts = [
+        r.added ? `${r.added} new vendors added` : '',
+        r.detailed ? `${r.detailed} filled in from Zoho` : '',
+        ...r.companies.map((c) => `${COMPANY_SHORT[c.company]}: ${c.found} linked${c.notFound ? `, ${c.notFound} not in Zoho` : ''}`),
+      ].filter(Boolean);
+      toast({ text: `Vendors refreshed from Zoho. ${parts.join(' · ')}` });
       router.refresh();
     } catch (e) {
       setError((e as Error).message);

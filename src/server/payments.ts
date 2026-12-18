@@ -1,7 +1,7 @@
 import Papa from 'papaparse';
 import { z } from 'zod';
 import { bankFileRows, centreLabel, paymentDetail, type BankPayment } from '@/domain/bankFile';
-import { gstOf, netPayable, tdsAmount, type Amounts } from '@/domain/billMath';
+import { gstOf, netPayable, tdsAmount } from '@/domain/billMath';
 import { upcomingRunDates } from '@/domain/paymentRuns';
 import { COMPANIES, COMPANY_LABELS, TDS_SECTIONS, type Company } from '@/domain/types';
 import { config } from '@/lib/config';
@@ -18,28 +18,35 @@ import type { Actor } from './context';
 import { learnFromPaidBills } from './learning';
 import { notifyBill } from './notify';
 import { getSettings } from './settings';
+import { amountsOf } from './tds';
 import { zohoOn } from './zoho';
 
 function assertFinance(actor: Actor) {
   if (!actor.roles.includes('finance')) throw forbidden();
 }
 
-const amountsOf = (a: Partial<Record<keyof Amounts, number | null>> | null | undefined): Amounts => ({
-  base: a?.base ?? 0,
-  cgst: a?.cgst ?? 0,
-  sgst: a?.sgst ?? 0,
-  igst: a?.igst ?? 0,
-  total: a?.total ?? 0,
-});
 
 export type NotReadyReason = 'vendor_not_verified' | 'bank_missing' | 'vendor_blocked' | 'billed_to_missing' | 'vendor_not_in_zoho';
 export const NOT_READY_TEXT: Record<NotReadyReason, string> = {
-  vendor_not_verified: 'Vendor not verified',
-  bank_missing: 'Bank details missing',
+  vendor_not_verified: 'Vendor to verify',
+  bank_missing: 'Vendor to verify · bank details not available',
   vendor_blocked: 'Vendor blocked',
   billed_to_missing: 'Billed To not set',
   vendor_not_in_zoho: 'Vendor not in Zoho Books yet',
 };
+
+/** Why an approved bill can't be paid yet, or null when it can. */
+export function notReadyReason(
+  v: { status?: string | null; bank?: { account?: string | null; ifsc?: string | null } | null; zoho?: Partial<Record<Company, { contactId?: string } | null>> | null } | null | undefined,
+  billedTo: Company | null | undefined,
+): NotReadyReason | null {
+  if (v?.status === 'blocked') return 'vendor_blocked';
+  if (!v || !v.bank?.account || !v.bank?.ifsc) return 'bank_missing';
+  if (v.status !== 'verified') return 'vendor_not_verified';
+  if (!billedTo) return 'billed_to_missing';
+  if (zohoOn(billedTo) && !v.zoho?.[billedTo]?.contactId) return 'vendor_not_in_zoho';
+  return null;
+}
 
 export interface RunRow {
   id: string;
@@ -56,6 +63,8 @@ export interface RunRow {
   base: number;
   gst: number;
   total: number;
+  /** False until the vendor is verified (or Finance sets TDS on the bill). */
+  tdsSet: boolean;
   tdsSection: string;
   tdsRate: number;
   tdsAmount: number;
@@ -85,7 +94,7 @@ export async function paymentRunOverview(actor: Actor, runDateInput?: string | D
   const rows: RunRow[] = bills.map((b) => {
     const v = b.vendorId ? vendors.get(String(b.vendorId)) : undefined;
     const a = amountsOf(b.amounts);
-    const notReady: NotReadyReason | null = !v || v.status === 'to_verify' ? 'vendor_not_verified' : v.status === 'blocked' ? 'vendor_blocked' : !v.bank?.account || !v.bank?.ifsc ? 'bank_missing' : !b.billedTo ? 'billed_to_missing' : zohoOn(b.billedTo as Company) && !v.zoho?.[b.billedTo as Company]?.contactId ? 'vendor_not_in_zoho' : null;
+    const notReady = notReadyReason(v, b.billedTo as Company | undefined);
     const centreRows = b.split?.rows ?? [];
     return {
       id: String(b._id),
@@ -103,6 +112,7 @@ export async function paymentRunOverview(actor: Actor, runDateInput?: string | D
       base: a.base,
       gst: gstOf(a),
       total: a.total,
+      tdsSet: Boolean(b.payment?.tdsSection),
       tdsSection: b.payment?.tdsSection ?? 'none',
       tdsRate: b.payment?.tdsRate ?? 0,
       tdsAmount: b.payment?.tdsAmount ?? 0,
@@ -171,6 +181,7 @@ export async function updatePayment(actor: Actor, billId: string, input: z.input
     const a = amountsOf(bill.amounts);
     payment.tdsAmount = tdsAmount(a.base, payment.tdsRate ?? 0);
     payment.net = netPayable(a, payment.tdsAmount);
+    payment.tdsBy = 'finance';
     changes.push('TDS');
   }
   if (e.runDate !== undefined) {
@@ -207,6 +218,7 @@ export async function bankUploadFile(actor: Actor, runDate: Date, billIds: strin
     const company = b.billedTo as Company | undefined;
     if (!company) throw conflict(`${b.number}: set who it’s billed to (Kid-O or Amelio) first.`);
     if (zohoOn(company) && !v.zoho?.[company]?.contactId) throw conflict(`${b.number}: the vendor isn’t in ${COMPANY_LABELS[company]}’s Zoho Books yet. Add it there, then refresh vendors from Zoho.`);
+    if (!b.payment?.tdsSection) throw conflict(`${b.number}: TDS isn’t set yet. Verify the vendor or set TDS on the bill.`);
     if (!settings.accounts[company]) throw conflict(`The bank account for ${COMPANY_LABELS[company]} isn’t set up. Ask your admin to add it to the app settings.`);
     const billCentres = centreIdsOf(b).flatMap((id) => centres.get(String(id)) ?? []);
     return {

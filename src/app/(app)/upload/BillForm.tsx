@@ -309,9 +309,14 @@ export function BillForm({ initial, centres, categories, baseCentreId, extractio
     setError('');
     try {
       const id = await save();
-      await apiFetch(`/api/bills/${id}/submit`, { method: 'POST' });
-      toast({ text: `${number || 'Bill'} sent for approval` });
-      router.push('/bills');
+      const sent = await apiFetch<{ newVendorId?: string | null }>(`/api/bills/${id}/submit`, { method: 'POST' });
+      if (sent.newVendorId) {
+        toast({ text: `${number || 'Bill'} sent for approval. Now add the new vendor’s details for Finance.` });
+        router.push(`/vendors/${sent.newVendorId}?bill=${id}`);
+      } else {
+        toast({ text: `${number || 'Bill'} sent for approval` });
+        router.push('/bills');
+      }
       router.refresh();
     } catch (e) {
       setError((e as Error).message);

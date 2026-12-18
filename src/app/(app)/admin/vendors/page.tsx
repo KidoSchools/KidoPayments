@@ -3,7 +3,7 @@ import { Icon } from '@/components/Icon';
 import { VENDOR_STATUSES } from '@/models/Vendor';
 import { pageActor, requirePageRole } from '@/server/page';
 import { COMPANY_SHORT } from '@/domain/billedTo';
-import { listVendors, maskAccount, zohoVendorStatus } from '@/server/vendors';
+import { countVendors, listVendors, maskAccount, zohoVendorStatus } from '@/server/vendors';
 import { VendorImport } from './VendorImport';
 import { ZohoRefresh } from './ZohoRefresh';
 
@@ -17,9 +17,10 @@ export default async function VendorsPage({ searchParams }: { searchParams: Prom
   const me = await pageActor();
   requirePageRole(me, 'admin', 'finance');
   const sp = await searchParams;
-  const status = (VENDOR_STATUSES as readonly string[]).includes(sp.status ?? '') ? sp.status : undefined;
+  // With no filter chosen, show the vendors bills are waiting on (there can be thousands from Zoho).
+  const status = sp.status === 'all' ? undefined : sp.status === undefined ? 'needed' : sp.status === 'needed' || (VENDOR_STATUSES as readonly string[]).includes(sp.status) ? sp.status : undefined;
   const q = (sp.q ?? '').slice(0, 100);
-  const [vendors, zoho] = await Promise.all([listVendors({ status, q }), zohoVendorStatus()]);
+  const [vendors, zoho, total] = await Promise.all([listVendors({ status: q && sp.status === undefined ? undefined : status, q }), zohoVendorStatus(), countVendors({ status })]);
 
   return (
     <section className="card" aria-labelledby="vendors-h">
@@ -35,13 +36,14 @@ export default async function VendorsPage({ searchParams }: { searchParams: Prom
         </div>
       </div>
       <p className="small muted" style={{ margin: 0 }}>
-        Only verified vendors with bank details can go into a payment run{zoho.connected.length ? ', and only once they’re in the billed-to company’s Zoho Books' : ''}. Changing a verified vendor’s bank details sends it back for verification.{zoho.connected.length ? ' After adding a vendor in Zoho Books, refresh vendors from Zoho.' : ''}
+        Only verified vendors with bank details can go into a payment run{zoho.connected.length ? ', and only once they’re in the billed-to company’s Zoho Books' : ''}. Set the vendor’s TDS when you verify it; it’s then applied to its bills. Changing a verified vendor’s bank details sends it back for verification.{zoho.connected.length ? ' Refreshing from Zoho adds vendors that are only in Zoho and fills in empty details for vendors that bills are waiting on.' : ''}
       </p>
       <VendorImport />
       <form method="get" action="/admin/vendors" className="row" role="search" aria-label="Filter vendors">
         <input name="q" className="input" aria-label="Search vendors" placeholder="Name or GSTIN" defaultValue={q} style={{ maxWidth: 260 }} />
-        <select name="status" className="select" aria-label="Status" defaultValue={status ?? ''} style={{ maxWidth: 180 }}>
-          <option value="">Any status</option>
+        <select name="status" className="select" aria-label="Status" defaultValue={status ?? 'all'} style={{ maxWidth: 220 }}>
+          <option value="needed">Bills waiting on them</option>
+          <option value="all">Any status</option>
           {VENDOR_STATUSES.map((s) => (
             <option key={s} value={s}>
               {STATUS[s].label}
@@ -52,8 +54,13 @@ export default async function VendorsPage({ searchParams }: { searchParams: Prom
           Apply
         </button>
       </form>
+      {vendors.length > 0 && total > vendors.length && !q && (
+        <p className="small muted" style={{ margin: 0 }}>
+          Showing the first {vendors.length} of {total}. Search by name, GSTIN or PAN to find others.
+        </p>
+      )}
       {vendors.length === 0 ? (
-        <p className="muted">{q || status ? 'No vendors match.' : 'No vendors yet. Add them here, import a CSV, or requesters add them from a bill.'}</p>
+        <p className="muted">{status === 'needed' && !q ? 'No bills are waiting on a vendor to be verified.' : q || status ? 'No vendors match.' : 'No vendors yet. Add them here, import a CSV, refresh from Zoho, or requesters add them from a bill.'}</p>
       ) : (
         <div className="table-wrap">
           <table className="table table-cards">

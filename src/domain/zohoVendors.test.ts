@@ -1,4 +1,4 @@
-import { findZohoVendor, indexZohoVendors, panOfGstin, type ZohoVendor } from './zohoVendors';
+import { blanksOnly, findZohoVendor, indexZohoVendors, panOfGstin, vendorPatchFromZoho, type ZohoVendor } from './zohoVendors';
 
 const z = (contactId: string, name: string, over: Partial<ZohoVendor> = {}): ZohoVendor => ({ contactId, name, companyName: '', gstin: '', pan: '', active: true, ...over });
 
@@ -38,5 +38,70 @@ describe('findZohoVendor', () => {
   it('reads the PAN inside a GSTIN', () => {
     expect(panOfGstin('33AAAAA1111A1Z5')).toBe('AAAAA1111A');
     expect(panOfGstin('')).toBe('');
+  });
+});
+
+describe('vendor details from Zoho Books', () => {
+  const contact = {
+    contact_name: 'Sample Traders',
+    company_name: 'Sample Traders Pvt Ltd',
+    gst_no: '33abcde1234f1z5',
+    gst_treatment: 'business_gst',
+    pan_no: '',
+    payment_terms: 30,
+    billing_address: { address: '12 MG Road', street2: 'Anna Nagar', city: 'Chennai', state: 'Tamil Nadu', zip: '600040' },
+    contact_persons: [
+      { first_name: 'Devi', last_name: 'S', mobile: '9000000001', is_primary_contact: false },
+      { first_name: 'Ravi', last_name: 'Kumar', email: 'Accounts@Sample.in', mobile: '9000000000', designation: 'Accounts', is_primary_contact: true },
+    ],
+    bank_accounts: [{ beneficiary_name: 'Sample Traders', account_number: '50100012345678', routing_number: 'hdfc0000001', bank_name: 'HDFC Bank', is_primary: true }],
+  };
+
+  it('maps a Zoho vendor to the onboarding fields', () => {
+    expect(vendorPatchFromZoho(contact)).toEqual({
+      legalName: 'Sample Traders Pvt Ltd',
+      tradeName: 'Sample Traders',
+      gstin: '33ABCDE1234F1Z5',
+      gstRegistered: true,
+      nameAsPerGst: 'Sample Traders Pvt Ltd',
+      pan: 'ABCDE1234F',
+      address: '12 MG Road, Anna Nagar',
+      city: 'Chennai',
+      state: 'Tamil Nadu',
+      pin: '600040',
+      contactName: 'Ravi Kumar',
+      designation: 'Accounts',
+      phone: '9000000000',
+      altContact: 'Devi S · 9000000001',
+      accountsEmail: 'accounts@sample.in',
+      termsDays: 30,
+      'bank.account': '50100012345678',
+      'bank.ifsc': 'HDFC0000001',
+      'bank.holder': 'Sample Traders',
+      'bank.bankName': 'HDFC Bank',
+    });
+  });
+
+  it('skips masked or incomplete bank accounts', () => {
+    const masked = vendorPatchFromZoho({ ...contact, bank_accounts: [{ account_number: 'XXXXXX5678', routing_number: 'HDFC0000001' }] });
+    expect(masked['bank.account']).toBeUndefined();
+    const noIfsc = vendorPatchFromZoho({ ...contact, bank_accounts: [{ account_number: '50100012345678', routing_number: '' }] });
+    expect(noIfsc['bank.account']).toBeUndefined();
+    expect(vendorPatchFromZoho({ contact_name: 'Unregistered', gst_treatment: 'business_none' })).toEqual({ legalName: 'Unregistered', gstRegistered: false });
+  });
+
+  it('only fills fields that are empty, and bank details all together', () => {
+    const patch = vendorPatchFromZoho(contact);
+    const existing = { legalName: 'Sample Traders (typed)', city: '', phone: '9111111111', msme: false, bank: { account: '', ifsc: '', holder: 'Typed Holder' } };
+    const out = blanksOnly(existing, patch);
+    expect(out.legalName).toBeUndefined();
+    expect(out.phone).toBeUndefined();
+    expect(out.city).toBe('Chennai');
+    expect(out['bank.account']).toBe('50100012345678');
+    expect(out['bank.holder']).toBeUndefined();
+    // Bank details already entered here are never replaced.
+    const keep = blanksOnly({ bank: { account: '11112222333', ifsc: 'ICIC0000001' } }, patch);
+    expect(keep['bank.account']).toBeUndefined();
+    expect(keep['bank.ifsc']).toBeUndefined();
   });
 });

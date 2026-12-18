@@ -111,7 +111,7 @@ describe('vendors from Zoho Books', () => {
       amounts: { base: 100_00, cgst: 0, sgst: 0, igst: 0, total: 100_00 },
       split: { method: 'single', rows: [{ costCentreId: team.centre._id, pct: 100, amount: 100_00 }] },
       categoryId: team.category._id,
-      payment: { runDate, net: 100_00 },
+      payment: { runDate, net: 100_00, tdsSection: 'none' },
       billedTo: 'amelio',
     });
     // In Kid-O's Zoho only: still held for an Amelio bill.

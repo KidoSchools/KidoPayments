@@ -9,6 +9,7 @@ import { Bill } from '@/models/Bill';
 import { FileObject } from '@/models/Support';
 import { Vendor } from '@/models/Vendor';
 import type { Actor } from './context';
+import { canEditVendorDetails } from './vendors';
 import { storage } from './storage';
 
 export type UploadPurpose = 'bill' | 'document' | 'approval' | 'vendor' | 'csv';
@@ -92,7 +93,8 @@ export async function canOpenFile(actor: Actor, fileId: string): Promise<boolean
   }
   // Earlier approvals and POs are shared references that requesters pick from.
   if (await Approval.exists({ fileIds: file._id })) return actor.roles.length > 0;
-  if (await Vendor.exists({ 'documents.fileId': file._id })) return isFinanceOrAdmin;
+  const vendor = await Vendor.findOne({ 'documents.fileId': file._id }).select('status createdBy').lean();
+  if (vendor) return isFinanceOrAdmin || (await canEditVendorDetails(actor, vendor));
   return false;
 }
 

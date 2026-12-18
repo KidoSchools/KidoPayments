@@ -63,6 +63,36 @@ export default async function BillPage({ params }: { params: Promise<{ id: strin
         </div>
       )}
 
+      {d.vendor?.hold && (
+        <div className="notice notice-warn">
+          <Icon name="alert" size={18} />
+          <span>
+            <strong>Approved, not in a payment run yet:</strong> {d.vendor.hold}.{' '}
+            {d.can.finance ? (
+              <Link href={`/admin/vendors/${d.vendor.id}?bill=${b._id}`}>Open the vendor</Link>
+            ) : d.vendor.canEditDetails ? (
+              <Link href={`/vendors/${d.vendor.id}?bill=${b._id}`}>Add the vendor’s details</Link>
+            ) : (
+              'Finance is checking the vendor.'
+            )}
+          </span>
+        </div>
+      )}
+      {!d.vendor?.hold && d.vendor?.canEditDetails && !d.can.finance && (
+        <div className="notice notice-info row-between" style={{ flexWrap: 'wrap', gap: 8 }}>
+          <span className="row" style={{ gap: 8 }}>
+            <Icon name="info" size={18} />
+            <span>
+              <strong>New vendor:</strong> {d.vendor.legalName} needs its onboarding details before Finance can pay it
+              {d.vendor.missing ? ` (${d.vendor.missing} item${d.vendor.missing === 1 ? '' : 's'} missing)` : ''}. Your bill carries on through approval meanwhile.
+            </span>
+          </span>
+          <Link className="btn btn-secondary btn-sm" href={`/vendors/${d.vendor.id}?bill=${b._id}`}>
+            Fill in vendor details
+          </Link>
+        </div>
+      )}
+
       <Progress d={d} />
 
       <div className="grid-2">

@@ -103,6 +103,8 @@ const billSchema = new Schema(
       tdsRate: { type: Number },
       tdsAmount: { type: Number },
       net: { type: Number },
+      /** Who set the TDS: worked out from the vendor, or typed by Finance on this bill. */
+      tdsBy: { type: String, enum: ['vendor', 'finance'] },
       utr: { type: String },
       paidAt: { type: Date },
       paidToAccount: { type: String },

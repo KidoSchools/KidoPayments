@@ -4,7 +4,8 @@ import { allocateSplit, checkTotal, type Amounts, type TotalCheck } from '@/doma
 import type { EnvelopeUsage } from '@/domain/envelope';
 import { billToStateWarning, centresOutside } from '@/domain/billedTo';
 import { findState } from '@/domain/gstStates';
-import { BILL_STATUSES, COMPANIES, type BillStatus, type Company, type Confidence, type Decision, type TdsSection } from '@/domain/types';
+import { onboardingMissing } from '@/domain/vendorOnboarding';
+import { BILL_STATUSES, COMPANIES, type BillStatus, type Company, type Confidence, type Decision } from '@/domain/types';
 import { canWithdraw, decide, isEditable, level2Reasons, WorkflowError, type L2Reason } from '@/domain/workflow';
 import { parseDate, startOfDay, todayIST } from '@/lib/dates';
 import { badRequest, conflict, forbidden, notFound } from '@/lib/errors';
@@ -23,7 +24,9 @@ import { readFileFor } from './files';
 import { suggestForBill } from './learning';
 import { notifyBill } from './notify';
 import { getSettings } from './settings';
-import { addVendorFromBill } from './vendors';
+import { tdsPayment } from './tds';
+import { NOT_READY_TEXT, notReadyReason } from './payments';
+import { addVendorFromBill, canEditVendorDetails } from './vendors';
 
 /* ------------------------------------------------------------------ */
 /* Input                                                               */
@@ -335,9 +338,11 @@ export async function submitBill(actor: Actor, billId: string) {
   const checks = await checkBill(bill.toObject() as BillDoc);
   if (checks.blockers.length) throw badRequest(checks.blockers.join(' '), { blockers: checks.blockers });
 
+  let newVendorId: string | null = null;
   if (checks.vendor.kind === 'new') {
     const vendor = await addVendorFromBill(actor, { legalName: bill.vendorName ?? '', gstin: bill.gstin ?? '' });
     bill.vendorId = vendor._id;
+    if (vendor.status === 'to_verify') newVendorId = String(vendor._id);
   } else if (checks.vendor.kind === 'matched' && !bill.vendorId) {
     bill.vendorId = toId(checks.vendor.id);
   }
@@ -355,7 +360,8 @@ export async function submitBill(actor: Actor, billId: string) {
   await bill.save();
   await audit(actor, 'bill', String(bill._id), 'submitted', `Submitted ${bill.number}`);
   await notifyBill('submitted', bill.toObject(), { actorName: actor.name });
-  return bill.toObject();
+  // A vendor added from this bill: the requester goes on to its onboarding form.
+  return { ...bill.toObject(), newVendorId };
 }
 
 export async function withdrawBill(actor: Actor, billId: string, reason = '') {
@@ -414,10 +420,9 @@ export async function decideBill(actor: Actor, billId: string, input: z.input<ty
   return bill.toObject();
 }
 
-/** After final approval: due date, TDS from the vendor and the proposed payment run. */
+/** After final approval: due date, the proposed payment run, and TDS if the vendor is already verified. */
 async function prepareForPayment(bill: InstanceType<typeof Bill>) {
   const { dueDateFor, upcomingRunDates, assignRun } = await import('@/domain/paymentRuns');
-  const { pickVendorTds, tdsAmount, netPayable } = await import('@/domain/billMath');
   const settings = await getSettings();
   const vendor = bill.vendorId ? await Vendor.findById(bill.vendorId).lean() : null;
   const due = dueDateFor({
@@ -429,22 +434,12 @@ async function prepareForPayment(bill: InstanceType<typeof Bill>) {
   });
   const today = todayIST();
   const runs = upcomingRunDates(settings.schedule, startOfDay(new Date(today.getTime() + settings.cutOffDays * 86_400_000)));
-  const tds = pickVendorTds(
-    ((vendor?.tdsRates ?? []) as { categoryId?: unknown; section: string; rate: number }[]).map((r) => ({ categoryId: sid(r.categoryId), section: r.section as TdsSection, rate: r.rate })),
-    sid(bill.categoryId),
-    vendor?.ldc?.rate != null ? { rate: vendor.ldc.rate, validUntil: vendor.ldc.validUntil ?? null } : null,
-  );
-  const amounts = amountsOf(bill);
-  const tdsPaise = tdsAmount(amounts.base, tds.rate);
   bill.dueDate = due;
   bill.payment = {
     ...(bill.payment ?? {}),
     runDate: assignRun(runs, { dueDate: due, urgent: Boolean(bill.urgent), today }) ?? undefined,
-    tdsSection: tds.section,
-    tdsRate: tds.rate,
-    tdsAmount: tdsPaise,
-    net: netPayable(amounts, tdsPaise),
-  };
+    ...tdsPayment(vendor, bill),
+  } as NonNullable<typeof bill.payment>;
 }
 
 /* ------------------------------------------------------------------ */
@@ -614,7 +609,7 @@ export async function getBillDetail(actor: Actor, billId: string) {
   const cats = new Map((await CostCategory.find({ _id: { $in: catIds } }).select('code name').lean()).map((c) => [String(c._id), c]));
   const fileIds = [bill.billFileId, ...(bill.otherFileIds ?? [])].filter(Boolean);
   const files = await FileObject.find({ _id: { $in: fileIds } }).select('name contentType size').lean();
-  const vendor = bill.vendorId ? await Vendor.findById(bill.vendorId).select('legalName gstin status bank.account bank.ifsc bank.holder').lean() : null;
+  const vendor = bill.vendorId ? await Vendor.findById(bill.vendorId).lean() : null;
   const ledger = bill.envelope?.approvalId ? await getApprovalLedger(String(bill.envelope.approvalId), { id: String(bill._id), total: bill.amounts?.total ?? 0 }).catch(() => null) : null;
   const facts = accessFacts(bill);
   const isRequester = facts.requesterId === actor.id;
@@ -637,6 +632,10 @@ export async function getBillDetail(actor: Actor, billId: string) {
           status: vendor.status as string,
           bankLast4: hasRole(actor, 'finance') ? (vendor.bank?.account ?? '').slice(-4) : '',
           bankHolder: hasRole(actor, 'finance') ? (vendor.bank?.holder ?? '') : '',
+          canEditDetails: vendor.status === 'to_verify' && (await canEditVendorDetails(actor, vendor)),
+          missing: vendor.status === 'to_verify' ? onboardingMissing(vendor).length : 0,
+          /** Why this approved bill isn't in a payment run yet. */
+          hold: ['awaiting_finance', 'scheduled'].includes(facts.status) ? (NOT_READY_TEXT[notReadyReason(vendor, bill.billedTo as Company | undefined) ?? ('' as never)] ?? null) : null,
         }
       : null,
     ledger: ledger ? { approval: { id: String(ledger.approval._id), kind: ledger.approval.kind, ref: ledger.approval.ref, amount: ledger.approval.amount, approvedBy: ledger.approval.approvedBy ?? '', purpose: ledger.approval.purpose ?? '', fileIds: ((ledger.approval.fileIds ?? []) as unknown[]).map((f) => String(f)) as string[] }, usage: ledger.usage, bills: ledger.bills } : null,

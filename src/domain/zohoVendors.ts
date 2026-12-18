@@ -14,7 +14,8 @@ export interface ZohoVendor {
 export interface ZohoLink {
   contactId: string;
   name: string;
-  by: 'gstin' | 'pan' | 'name';
+  /** How it was found; zoho = added from Zoho Books, app = sent to Zoho Books from here. */
+  by: 'gstin' | 'pan' | 'name' | 'zoho' | 'app';
 }
 
 export interface ZohoVendorIndex {
@@ -72,4 +73,125 @@ export function findZohoVendor(index: ZohoVendorIndex, vendor: { legalName: stri
   const byName = nameKey ? index.byName.get(nameKey) : undefined;
   if (byName?.length === 1) return link(byName[0], 'name');
   return null;
+}
+
+/* ------------------------------------------------------------------ */
+/* Vendor details from a Zoho Books contact                            */
+/* ------------------------------------------------------------------ */
+
+/** The parts of GET /contacts/{id} that Kido Payments uses. */
+export interface ZohoContactDetail {
+  contact_name?: string;
+  company_name?: string;
+  legal_name?: string;
+  gst_no?: string;
+  gst_treatment?: string;
+  pan_no?: string;
+  email?: string;
+  phone?: string;
+  mobile?: string;
+  payment_terms?: number | string;
+  udyam_reg_no?: string;
+  billing_address?: { attention?: string; address?: string; street2?: string; city?: string; state?: string; zip?: string; phone?: string };
+  contact_persons?: { first_name?: string; last_name?: string; email?: string; phone?: string; mobile?: string; designation?: string; is_primary_contact?: boolean }[];
+  bank_accounts?: { beneficiary_name?: string; account_number?: string; routing_number?: string; bank_name?: string; is_primary?: boolean; status?: string }[];
+}
+
+/** Vendor fields Zoho can fill, as flat paths (bank.* for bank details). Empty values are left out. */
+export type VendorPatch = Partial<Record<
+  | 'legalName' | 'tradeName' | 'gstin' | 'pan' | 'address' | 'city' | 'state' | 'pin' | 'contactName' | 'designation' | 'phone'
+  | 'altContact' | 'accountsEmail' | 'nameAsPerGst' | 'msmeNo' | 'bank.holder' | 'bank.account' | 'bank.ifsc' | 'bank.bankName',
+  string
+>> & { termsDays?: number; gstRegistered?: boolean; msme?: boolean };
+
+const GSTIN_RE = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+const PAN_RE = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
+const IFSC_RE = /^[A-Z]{4}0[A-Z0-9]{6}$/;
+const t = (s: unknown) => (typeof s === 'string' ? s.trim() : '');
+
+/** Maps a Zoho Books vendor to Kido Payments vendor fields. Masked or malformed bank details are skipped. */
+export function vendorPatchFromZoho(c: ZohoContactDetail): VendorPatch {
+  const p: VendorPatch = {};
+  const put = (k: keyof VendorPatch, v: string) => {
+    if (v) (p as Record<string, unknown>)[k] = v;
+  };
+  const company = t(c.company_name);
+  const contact = t(c.contact_name);
+  put('legalName', t(c.legal_name) || company || contact);
+  if (contact && contact !== p.legalName) put('tradeName', contact);
+  const gstin = clean(c.gst_no);
+  if (GSTIN_RE.test(gstin)) {
+    p.gstin = gstin;
+    p.gstRegistered = true;
+    put('nameAsPerGst', t(c.legal_name) || company);
+  } else if (c.gst_treatment === 'business_none') p.gstRegistered = false;
+  const pan = clean(c.pan_no) || panOfGstin(gstin);
+  if (PAN_RE.test(pan)) p.pan = pan;
+
+  const a = c.billing_address ?? {};
+  put('address', [t(a.address), t(a.street2)].filter(Boolean).join(', '));
+  put('city', t(a.city));
+  put('state', t(a.state));
+  put('pin', t(a.zip));
+
+  const people = c.contact_persons ?? [];
+  const primary = people.find((x) => x.is_primary_contact) ?? people[0];
+  if (primary) {
+    put('contactName', [t(primary.first_name), t(primary.last_name)].filter(Boolean).join(' '));
+    put('designation', t(primary.designation));
+  }
+  put('phone', t(primary?.mobile) || t(c.mobile) || t(primary?.phone) || t(c.phone) || t(a.phone));
+  const other = people.find((x) => x !== primary);
+  put('altContact', other ? [[t(other.first_name), t(other.last_name)].filter(Boolean).join(' '), t(other.mobile) || t(other.phone)].filter(Boolean).join(' · ') : '');
+  const email = t(primary?.email) || t(c.email);
+  if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) p.accountsEmail = email.toLowerCase();
+
+  const terms = Number(c.payment_terms);
+  if (Number.isInteger(terms) && terms > 0 && terms <= 365) p.termsDays = terms;
+  const udyam = t(c.udyam_reg_no);
+  if (udyam) {
+    p.msmeNo = udyam;
+    p.msme = true;
+  }
+
+  const banks = (c.bank_accounts ?? []).filter((b) => (b.status ?? 'active') !== 'inactive');
+  const bank = banks.find((b) => b.is_primary) ?? banks[0];
+  const account = (bank?.account_number ?? '').replace(/\s+/g, '');
+  const ifsc = clean(bank?.routing_number);
+  // Zoho may mask account numbers (XXXX1234); only take a full one with a real IFSC.
+  if (bank && /^[0-9]{6,20}$/.test(account) && IFSC_RE.test(ifsc)) {
+    p['bank.account'] = account;
+    p['bank.ifsc'] = ifsc;
+    put('bank.holder', t(bank.beneficiary_name));
+    put('bank.bankName', t(bank.bank_name));
+  }
+  return p;
+}
+
+type Existing = Record<string, unknown> & { bank?: Record<string, unknown> | null };
+
+/**
+ * Only the fields that are still empty on the vendor, so Zoho never overwrites what a requester or
+ * Finance entered. Bank details come over together or not at all.
+ */
+export function blanksOnly(existing: Existing, patch: VendorPatch): VendorPatch {
+  const out: VendorPatch = {};
+  const empty = (v: unknown) => v == null || v === '';
+  for (const [k, v] of Object.entries(patch) as [keyof VendorPatch, unknown][]) {
+    if (k.startsWith('bank.')) continue;
+    if (k === 'msme') {
+      if (!existing.msme) out.msme = v as boolean;
+      continue;
+    }
+    if (empty(existing[k])) (out as Record<string, unknown>)[k] = v;
+  }
+  if (patch['bank.account'] && empty(existing.bank?.account) && empty(existing.bank?.ifsc)) {
+    for (const k of ['bank.holder', 'bank.account', 'bank.ifsc', 'bank.bankName'] as const) {
+      const sub = k.slice(5);
+      if (patch[k] && empty(existing.bank?.[sub])) out[k] = patch[k];
+    }
+  } else if (patch['bank.bankName'] && empty(existing.bank?.bankName) && existing.bank?.ifsc === patch['bank.ifsc']) {
+    out['bank.bankName'] = patch['bank.bankName'];
+  }
+  return out;
 }

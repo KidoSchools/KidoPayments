@@ -28,6 +28,7 @@ export interface RunRowJson {
   base: number;
   gst: number;
   total: number;
+  tdsSet: boolean;
   tdsSection: string;
   tdsRate: number;
   tdsAmount: number;
@@ -45,6 +46,9 @@ export interface RunView {
   notInRun: RunRowJson[];
   summary: { bills: number; base: number; gst: number; tds: number; net: number };
 }
+
+/** Hold reasons Finance clears on the vendor's page. */
+const VENDOR_REASONS = new Set(['vendor_not_verified', 'bank_missing', 'vendor_blocked', 'vendor_not_in_zoho']);
 
 const isoDay = (s: string | null) => (s ? s.slice(0, 10) : '');
 const todayLocal = () => new Date(Date.now() + 5.5 * 3_600_000).toISOString().slice(0, 10);
@@ -396,6 +400,10 @@ export function PaymentRun({
                             </option>
                           ))}
                         </select>
+                      ) : r.notReady && r.vendorId && VENDOR_REASONS.has(r.notReady) ? (
+                        <Link href={`/admin/vendors/${r.vendorId}?bill=${r.id}`} className="pill pill-warn pill-link" title="Open the vendor to verify it">
+                          {notReadyText[r.notReady] ?? r.notReady} <span aria-hidden="true">›</span>
+                        </Link>
                       ) : r.notReady ? (
                         <span className="pill pill-warn">{notReadyText[r.notReady] ?? r.notReady}</span>
                       ) : r.runDate ? (
@@ -455,14 +463,15 @@ function TdsCell({ row, disabled, onSave }: { row: RunRowJson; disabled: boolean
   return (
     <div className="stack" style={{ gap: 4, minWidth: 130 }}>
       <div className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
-        <select className="select" aria-label={`TDS section for ${row.number}`} defaultValue={row.tdsSection} disabled={disabled} onChange={(e) => onSave({ tdsSection: e.target.value, tdsRate: e.target.value === 'none' ? 0 : Number(rate) || 0 })} style={{ width: 90 }}>
+        <select className="select" aria-label={`TDS section for ${row.number}`} defaultValue={row.tdsSet ? row.tdsSection : ''} disabled={disabled} onChange={(e) => onSave({ tdsSection: e.target.value, tdsRate: e.target.value === 'none' ? 0 : Number(rate) || 0 })} style={{ width: 90 }}>
+          {!row.tdsSet && <option value="">Not set</option>}
           {TDS_SECTIONS.map((s) => (
             <option key={s} value={s}>
               {s === 'none' ? 'None' : s}
             </option>
           ))}
         </select>
-        {row.tdsSection !== 'none' && (
+        {row.tdsSet && row.tdsSection !== 'none' && (
           <input
             className="input"
             aria-label={`TDS rate for ${row.number}, percent`}
@@ -475,7 +484,7 @@ function TdsCell({ row, disabled, onSave }: { row: RunRowJson; disabled: boolean
           />
         )}
       </div>
-      <span className="small muted">−{formatINR(row.tdsAmount)}</span>
+      <span className="small muted">{row.tdsSet ? `−${formatINR(row.tdsAmount)}` : 'Set when the vendor is verified'}</span>
     </div>
   );
 }

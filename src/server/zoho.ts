@@ -1,5 +1,5 @@
 import type { Company } from '@/domain/types';
-import type { ZohoVendor } from '@/domain/zohoVendors';
+import type { ZohoContactDetail, ZohoVendor } from '@/domain/zohoVendors';
 import { config } from '@/lib/config';
 import { unavailable } from '@/lib/errors';
 
@@ -97,4 +97,10 @@ export async function listZohoVendors(company: Company): Promise<ZohoVendor[]> {
     if (!r.page_context?.has_more_page) break;
   }
   return out;
+}
+
+/** One vendor's full record in a company's Zoho Books: address, contact people and bank accounts. */
+export async function getZohoContact(company: Company, contactId: string): Promise<ZohoContactDetail> {
+  const r = await zohoGet<{ contact?: ZohoContactDetail }>(company, `/contacts/${encodeURIComponent(contactId)}`);
+  return r.contact ?? {};
 }
